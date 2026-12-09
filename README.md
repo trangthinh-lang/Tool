@@ -1,18 +1,33 @@
 # Python Code Converter — VietOps / Vercel
 
-Microservice offline chuyển một tập cú pháp Python cơ bản sang C++ hoặc
-JavaScript. API nhận yêu cầu VietOps tại `POST /v1/execute`; health check ở
-`GET /health`.
+Microservice chuyển một tập cú pháp Python cơ bản sang C++ hoặc JavaScript,
+có endpoint VietOps và giao diện web `/ui` để nhúng qua `EMBED_PROXY`.
 
 ## Deploy lên Vercel
 
-1. Import thư mục dự án này vào Vercel.
-2. Thêm Environment Variable `VIETOPS_SHARED_SECRET` với shared secret được
-   cấp khi đăng ký tool VietOps. Không đưa secret vào mã nguồn.
-3. Có thể đặt `VIETOPS_TOOL_SLUG` nếu slug đăng ký khác
-   `python-code-converter`.
-4. Deploy. Hai URL công khai là `/health` và `/v1/execute`; Vercel rewrite chúng
-   tới Python Function `/api`.
+### Tự động deploy từ GitHub
+
+Vercel Git Integration tự triển khai khi có push và tạo Preview Deploy cho Pull
+Request; không cần GitHub Actions workflow hoặc Vercel token trong GitHub.
+
+1. Đẩy dự án lên GitHub, rồi trên Vercel chọn **Add New → Project** và import
+   repository.
+2. Trong **Project → Settings → Git**, đặt production branch là `main`. Push
+   lên `main` sẽ tạo Production Deploy; Pull Request sẽ tạo Preview Deploy.
+3. Trong **Project → Settings → Environment Variables**, đặt
+   `VIETOPS_SHARED_SECRET` và tùy chọn `VIETOPS_TOOL_SLUG`. Để shared secret
+   chỉ trong Vercel, không commit vào repository hoặc đưa vào GitHub Actions.
+4. Sau khi thay đổi Environment Variables, redeploy để áp dụng.
+
+### Cấu hình Vercel
+
+Trong **Vercel → Project → Settings → Environment Variables**, đặt
+`VIETOPS_SHARED_SECRET` (và `VIETOPS_TOOL_SLUG` nếu slug khác
+`python-code-converter`). Không commit secret vào GitHub. Vercel rewrite
+`/health`, `/v1/execute` và `/ui` tới Python Function `/api`.
+
+Trong VietOps cấu hình Health Endpoint `/health`, Execute Endpoint
+`/v1/execute`, `uiPath` `/ui`, và bật `FORM_API` cùng `EMBED_PROXY`.
 
 Không cần cài package bên ngoài. Chương trình chuyển đổi cũng có thể chạy từ
 command line:
@@ -30,6 +45,12 @@ python Tool.py input.py --target js --output output.js
 và yêu cầu header `X-VietOps-Timestamp` cùng `X-VietOps-Signature`.
 Health check cũng yêu cầu `X-VietOps-Health-Check: 1`. Timestamp quá 5 phút sẽ
 bị từ chối.
+
+Giao diện `/ui` gửi yêu cầu đến `/ui/api/convert`. Endpoint giao diện chỉ chấp
+nhận request đi qua VietOps Embed Proxy, với `X-VietOps-Proxy: 1` và chữ ký
+`X-VietOps-Proxy-Signature` trên
+`timestamp.slug.userId-or-guest.userEmail`. Đặt `uiPath` là `/ui` và bật
+`EMBED_PROXY` cho tool trong VietOps. Không đưa shared secret vào trình duyệt.
 
 Body ví dụ:
 

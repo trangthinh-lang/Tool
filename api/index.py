@@ -36,13 +36,21 @@ async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
     path = scope.get("path", "")
     query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
     route = query.get("route", [""])[0]
-    if route not in ("health", "execute"):
+    if route not in ("health", "execute", "ui", "ui-convert"):
         if path == "/health":
             route = "health"
         elif path == "/v1/execute":
             route = "execute"
+        elif path in ("/ui", "/ui/"):
+            route = "ui"
+        elif path == "/ui/api/convert":
+            route = "ui-convert"
         else:
             route = ""
+
+    if route == "ui" and scope["method"] == "GET":
+        await _send_ui(send, language)
+        return
 
     if route == "health" and scope["method"] == "GET":
         secret = os.environ.get("VIETOPS_SHARED_SECRET")
@@ -83,7 +91,7 @@ async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
                 "service": SERVICE_SLUG,
                 "version": SERVICE_VERSION,
                 "uptimeSeconds": int(time.time() - STARTED_AT),
-                "capabilities": ["FORM_API"],
+                "capabilities": ["FORM_API", "EMBED_PROXY"],
             },
             language,
             request_id,
@@ -91,14 +99,28 @@ async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
         )
         return
 
+    if route == "ui-convert" and scope["method"] == "POST":
+        if not _verify_proxy_signature(headers):
+            await _send_json(
+                send,
+                401,
+                {"status": "error", "summary": "Yêu cầu giao diện phải đi qua VietOps Embed Proxy."},
+                language,
+                request_id,
+            )
+            return
+        await _handle_conversion_request(send, receive, headers, request_id, language)
+        return
+
     if route != "execute" or scope["method"] != "POST":
+        allowed_method = b"GET" if route in ("health", "ui") else b"POST"
         await _send_json(
             send,
             404 if route == "" else 405,
             {"status": "error", "summary": "Không tìm thấy endpoint." if route == "" else "HTTP method không được hỗ trợ."},
             language,
             request_id,
-            extra_headers=((b"allow", b"GET" if route == "health" else b"POST"),) if route else (),
+            extra_headers=((b"allow", allowed_method),) if route else (),
         )
         return
 
@@ -171,6 +193,68 @@ async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
     request_id = _request_id(headers, request_data)
     language = _language(headers, request_data)
 
+    await _convert_and_respond(send, request_data, request_id, language)
+
+
+async def _handle_conversion_request(
+    send: Any,
+    receive: Any,
+    headers: dict[str, str],
+    request_id: str,
+    language: str,
+) -> None:
+    content_length = headers.get("content-length")
+    if content_length is not None:
+        try:
+            declared_length = int(content_length)
+        except ValueError:
+            await _send_json(
+                send, 400, {"status": "error", "summary": "Content-Length không hợp lệ."}, language, request_id
+            )
+            return
+        if declared_length < 0:
+            await _send_json(
+                send, 400, {"status": "error", "summary": "Content-Length không hợp lệ."}, language, request_id
+            )
+            return
+        if declared_length > MAX_BODY_BYTES:
+            await _send_json(
+                send, 413, {"status": "error", "summary": "Body vượt quá giới hạn 1 MB."}, language, request_id
+            )
+            return
+
+    raw_body = await _read_body(receive)
+    if raw_body is None:
+        return
+    if len(raw_body) > MAX_BODY_BYTES:
+        await _send_json(
+            send, 413, {"status": "error", "summary": "Body vượt quá giới hạn 1 MB."}, language, request_id
+        )
+        return
+    try:
+        parsed_body = json.loads(raw_body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        await _send_json(
+            send, 400, {"status": "error", "summary": "Body phải là JSON hợp lệ."}, language, request_id
+        )
+        return
+    if not isinstance(parsed_body, dict):
+        await _send_json(
+            send, 400, {"status": "error", "summary": "Body JSON phải là object."}, language, request_id
+        )
+        return
+    request_data = parsed_body
+    request_id = _request_id(headers, request_data)
+    language = _language(headers, request_data)
+    await _convert_and_respond(send, request_data, request_id, language)
+
+
+async def _convert_and_respond(
+    send: Any,
+    request_data: dict[str, Any],
+    request_id: str,
+    language: str,
+) -> None:
     input_data = request_data.get("input")
     if request_data.get("action") != "convert" or not isinstance(input_data, dict):
         await _send_json(
@@ -212,6 +296,133 @@ async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
         language,
         request_id,
     )
+
+
+def _verify_proxy_signature(headers: dict[str, str]) -> bool:
+    secret = os.environ.get("VIETOPS_SHARED_SECRET")
+    timestamp = headers.get("x-vietops-timestamp", "")
+    if (
+        not secret
+        or headers.get("x-vietops-proxy") != "1"
+        or not _is_fresh_timestamp(timestamp)
+    ):
+        return False
+    user_id = headers.get("x-vietops-user-id") or "guest"
+    user_email = headers.get("x-vietops-user-email", "guest")
+    message = f"{timestamp}.{SERVICE_SLUG}.{user_id}.{user_email}"
+    expected = "sha256=" + hmac.new(
+        secret.encode("utf-8"),
+        message.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(headers.get("x-vietops-proxy-signature", ""), expected)
+
+
+async def _send_ui(send: Any, language: str) -> None:
+    encoded = _ui_html(language).encode("utf-8")
+    await send(
+        {
+            "type": "http.response.start",
+            "status": 200,
+            "headers": [
+                (b"server", b"VIETOPS Server"),
+                (b"x-powered-by", b"ASP.NET"),
+                (b"content-language", language.encode("ascii")),
+                (b"content-type", b"text/html; charset=utf-8"),
+                (b"content-security-policy", b"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https://vietops.com"),
+                (b"x-content-type-options", b"nosniff"),
+                (b"content-length", str(len(encoded)).encode("ascii")),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": encoded})
+
+
+def _ui_html(language: str) -> str:
+    title = "Python Code Converter" if language == "en" else "Công cụ chuyển đổi mã Python"
+    description = (
+        "Convert supported Python code to C++ or JavaScript."
+        if language == "en"
+        else "Chuyển một tập cú pháp Python cơ bản sang C++ hoặc JavaScript."
+    )
+    convert_label = "Convert code" if language == "en" else "Chuyển đổi mã"
+    source_label = "Python source code" if language == "en" else "Mã nguồn Python"
+    target_label = "Output language" if language == "en" else "Ngôn ngữ đích"
+    result_label = "Converted code" if language == "en" else "Mã sau chuyển đổi"
+    return f"""<!doctype html>
+<html lang="{language}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{title}</title>
+  <style>
+    :root {{ color-scheme: light dark; font-family: system-ui, sans-serif; }}
+    body {{ max-width: 900px; margin: 0 auto; padding: 24px; }}
+    h1 {{ font-size: 1.5rem; }}
+    p, label {{ line-height: 1.5; }}
+    textarea, select {{ box-sizing: border-box; width: 100%; margin: 8px 0 16px; padding: 12px; border: 1px solid #8886; border-radius: 8px; font: 14px/1.5 ui-monospace, monospace; }}
+    textarea {{ min-height: 220px; resize: vertical; }}
+    button {{ padding: 10px 16px; border: 0; border-radius: 8px; cursor: pointer; font-weight: 600; }}
+    button:disabled {{ cursor: wait; opacity: .65; }}
+    pre {{ min-height: 80px; padding: 12px; border-radius: 8px; background: #8882; white-space: pre-wrap; overflow-wrap: anywhere; }}
+    #message {{ min-height: 1.5em; }}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>{title}</h1>
+    <p>{description}</p>
+    <form id="convert-form">
+      <label for="source">{source_label}</label>
+      <textarea id="source" required spellcheck="false" placeholder="name = &quot;VietOps&quot;&#10;print(name)"></textarea>
+      <label for="target">{target_label}</label>
+      <select id="target">
+        <option value="js">JavaScript</option>
+        <option value="cpp">C++</option>
+      </select>
+      <button id="submit" type="submit">{convert_label}</button>
+    </form>
+    <p id="message" role="status" aria-live="polite"></p>
+    <h2>{result_label}</h2>
+    <pre id="result"><code></code></pre>
+  </main>
+  <script>
+    const form = document.getElementById('convert-form');
+    const button = document.getElementById('submit');
+    const message = document.getElementById('message');
+    const result = document.querySelector('#result code');
+    form.addEventListener('submit', async (event) => {{
+      event.preventDefault();
+      button.disabled = true;
+      message.textContent = '';
+      result.textContent = '';
+      try {{
+        const basePath = location.pathname.endsWith('/') ? location.pathname : location.pathname + '/';
+        const response = await fetch(basePath + 'api/convert', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json', 'X-Lang': document.documentElement.lang }},
+          body: JSON.stringify({{
+            action: 'convert',
+            input: {{
+              code: document.getElementById('source').value,
+              target: document.getElementById('target').value
+            }}
+          }})
+        }});
+        const data = await response.json();
+        if (!response.ok || data.status !== 'ok') {{
+          throw new Error(data.summary || 'Conversion failed');
+        }}
+        result.textContent = data.output.code;
+      }} catch (error) {{
+        message.textContent = error.message;
+      }} finally {{
+        button.disabled = false;
+      }}
+    }});
+  </script>
+</body>
+</html>"""
 
 
 async def _read_body(receive: Any) -> bytes | None:
