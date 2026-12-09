@@ -410,6 +410,20 @@ def convert_code(source: str, target: str) -> str:
     return outputs[0]
 
 
+def format_python_code(source: str) -> str:
+    try:
+        import black
+    except ImportError as exc:
+        raise ConversionError(
+            "Black is not installed; install dependencies from requirements.txt"
+        ) from exc
+
+    try:
+        return black.format_str(source, mode=black.FileMode())
+    except black.InvalidInput as exc:
+        raise ConversionError(f"Invalid Python syntax: {exc}") from exc
+
+
 def _add_main_guard_for_trailing_statements(source: str, tree: ast.Module) -> str:
     if any(_is_main_guard(node) for node in tree.body if isinstance(node, ast.If)):
         return source

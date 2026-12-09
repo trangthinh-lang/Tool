@@ -5,6 +5,8 @@
     { "source": "/v1/execute", "destination": "/api?route=execute" },
     { "source": "/ui", "destination": "/api?route=ui" },
     { "source": "/ui/", "destination": "/api?route=ui" },
+    { "source": "/ui/api/session", "destination": "/api?route=ui-session" },
+    { "source": "/ui/api/format", "destination": "/api?route=ui-format" },
     { "source": "/ui/api/convert", "destination": "/api?route=ui-convert" }
   ]
 }

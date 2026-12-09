@@ -26,13 +26,31 @@ Trong **Vercel → Project → Settings → Environment Variables**, đặt
 `VIETOPS_SHARED_SECRET` (và `VIETOPS_TOOL_SLUG` nếu slug khác
 `python-code-converter`). Không commit secret vào GitHub. Vercel rewrite `/`
 và `/ui` tới giao diện trên Python Function `/api`; các API được phục vụ tại
-`/health`, `/v1/execute` và `/ui/api/convert`.
+`/health`, `/v1/execute`, `/ui/api/convert`, `/ui/api/format` và
+`/ui/api/session`.
 
 Trong VietOps cấu hình Health Endpoint `/health`, Execute Endpoint
 `/v1/execute`, `uiPath` `/ui`, và bật `FORM_API` cùng `EMBED_PROXY`.
 
-py2many được cài từ [requirements.txt](./requirements.txt). Khi chạy cục bộ,
-cài dependency bằng `pip install -r requirements.txt`. Chương trình hỗ trợ
+Nút **Định dạng Python** trong editor định dạng mã người dùng nhập bằng Black
+thông qua `/ui/api/format`; Prettier không hỗ trợ Python. Endpoint này cũng chỉ
+chấp nhận request đã xác thực qua Embed Proxy.
+
+## Đăng nhập và lịch sử
+
+Giao diện nhận diện tài khoản qua chữ ký VietOps Embed Proxy; người dùng phải
+đăng nhập VietOps rồi mở công cụ từ portal. Không có mật khẩu riêng và không
+thể đăng nhập trực tiếp tại domain Vercel. Endpoint `/ui/api/session` chỉ trả
+thông tin tài khoản sau khi xác minh chữ ký proxy.
+
+Lịch sử được lưu trong `localStorage` của trình duyệt, tách theo VietOps user
+ID và giữ 20 lần chuyển gần nhất. Mã nguồn và kết quả không được gửi lên một
+cơ sở dữ liệu lịch sử; lịch sử chỉ có trên cùng trình duyệt/thiết bị và không
+đồng bộ sang thiết bị khác. Người dùng có thể mở lại hoặc xóa từng bản ghi,
+hoặc xóa toàn bộ lịch sử.
+
+py2many và Black được cài từ [requirements.txt](./requirements.txt). Khi chạy
+cục bộ, cài dependency bằng `pip install -r requirements.txt`. Chương trình hỗ trợ
 C++, Rust, Go, Julia, Kotlin, Nim, Dart, D, V, Lean, Mojo, Zig và SMT. Mức độ
 hỗ trợ khác nhau theo ngôn ngữ; một số đích đang thử nghiệm. JavaScript vẫn
 dùng bộ chuyển đổi cơ bản riêng. Giao diện dùng CodeMirror 5 từ cdnjs để tô
