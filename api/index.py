@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import parse_qs
 
-from Tool import ConversionError, Converter
+from Tool import ConversionError, SUPPORTED_TARGETS, TARGET_NAMES, convert_code
 
 
 MAX_BODY_BYTES = 1_000_000
@@ -272,19 +272,18 @@ async def _convert_and_respond(
             send, 400, {"status": "error", "summary": "input.code phải là chuỗi Python không rỗng."}, language, request_id
         )
         return
-    if target not in ("cpp", "js"):
-        await _send_json(
-            send, 400, {"status": "error", "summary": 'input.target phải là "cpp" hoặc "js".'}, language, request_id
-        )
+    if target not in SUPPORTED_TARGETS:
+        supported = ", ".join(SUPPORTED_TARGETS)
+        await _send_json(send, 400, {"status": "error", "summary": f"Ngôn ngữ đích không hợp lệ. Hỗ trợ: {supported}."}, language, request_id)
         return
 
     try:
-        converted = Converter(target).convert(code)
+        converted = convert_code(code, target)
     except ConversionError as exc:
         await _send_json(send, 422, {"status": "error", "summary": str(exc)}, language, request_id)
         return
 
-    target_name = "C++" if target == "cpp" else "JavaScript"
+    target_name = TARGET_NAMES[target]
     await _send_json(
         send,
         200,
@@ -338,7 +337,7 @@ async def _send_ui(send: Any, language: str) -> None:
                 (b"x-powered-by", b"ASP.NET"),
                 (b"content-language", language.encode("ascii")),
                 (b"content-type", b"text/html; charset=utf-8"),
-                (b"content-security-policy", b"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https://vietops.com"),
+                (b"content-security-policy", b"default-src 'none'; script-src 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'unsafe-inline' https://cdnjs.cloudflare.com; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https://vietops.com"),
                 (b"x-content-type-options", b"nosniff"),
                 (b"content-length", str(len(encoded)).encode("ascii")),
             ],
@@ -350,9 +349,9 @@ async def _send_ui(send: Any, language: str) -> None:
 def _ui_html(language: str) -> str:
     title = "Python Code Converter" if language == "en" else "Công cụ chuyển đổi mã Python"
     description = (
-        "Convert supported Python code to C++ or JavaScript."
+        "Edit Python in the code editor, then transpile it to JavaScript or a py2many target."
         if language == "en"
-        else "Chuyển một tập cú pháp Python cơ bản sang C++ hoặc JavaScript."
+        else "Nhập mã trong editor rồi chuyển Python sang JavaScript hoặc các ngôn ngữ py2many hỗ trợ."
     )
     convert_label = "Convert code" if language == "en" else "Chuyển đổi mã"
     source_label = "Python source code" if language == "en" else "Mã nguồn Python"
@@ -364,13 +363,21 @@ def _ui_html(language: str) -> str:
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{title}</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
   <style>
     :root {{ color-scheme: light dark; font-family: system-ui, sans-serif; }}
     body {{ max-width: 900px; margin: 0 auto; padding: 24px; }}
     h1 {{ font-size: 1.5rem; }}
     p, label {{ line-height: 1.5; }}
     textarea, select {{ box-sizing: border-box; width: 100%; margin: 8px 0 16px; padding: 12px; border: 1px solid #8886; border-radius: 8px; font: 14px/1.5 ui-monospace, monospace; }}
-    textarea {{ min-height: 220px; resize: vertical; }}
+    .CodeMirror {{ height: 340px; margin: 8px 0 16px; border: 1px solid #8886; border-radius: 8px; font: 14px/1.5 ui-monospace, monospace; }}
+    .CodeMirror-gutters {{ border-right: 1px solid #8886; }}
+    .CodeMirror pre.CodeMirror-line {{ padding-left: 8px; }}
+    @media (prefers-color-scheme: dark) {{
+      .CodeMirror, .CodeMirror-gutters {{ background: #17191f; color: #e6e8ef; }}
+      .CodeMirror-gutters {{ border-color: #3a3d46; }}
+      .CodeMirror-cursor {{ border-left-color: #e6e8ef; }}
+    }}
     button {{ padding: 10px 16px; border: 0; border-radius: 8px; cursor: pointer; font-weight: 600; }}
     button:disabled {{ cursor: wait; opacity: .65; }}
     pre {{ min-height: 80px; padding: 12px; border-radius: 8px; background: #8882; white-space: pre-wrap; overflow-wrap: anywhere; }}
@@ -383,11 +390,28 @@ def _ui_html(language: str) -> str:
     <p>{description}</p>
     <form id="convert-form">
       <label for="source">{source_label}</label>
-      <textarea id="source" required spellcheck="false" placeholder="name = &quot;VietOps&quot;&#10;print(name)"></textarea>
+      <textarea id="source" spellcheck="false">name = "VietOps"
+print(name)</textarea>
       <label for="target">{target_label}</label>
       <select id="target">
-        <option value="js">JavaScript</option>
-        <option value="cpp">C++</option>
+        <option value="js">JavaScript (basic)</option>
+        <optgroup label="py2many">
+          <option value="cpp">C++</option>
+          <option value="rust">Rust</option>
+          <option value="go">Go (beta)</option>
+          <option value="julia">Julia (beta)</option>
+          <option value="kotlin">Kotlin (beta)</option>
+          <option value="nim">Nim (beta)</option>
+          <option value="dart">Dart (beta)</option>
+          <option value="dlang">D (beta)</option>
+          <option value="vlang">V (beta)</option>
+        </optgroup>
+        <optgroup label="Experimental / limited py2many targets">
+          <option value="lean">Lean (proof of concept)</option>
+          <option value="mojo">Mojo (experimental)</option>
+          <option value="zig">Zig (experimental)</option>
+          <option value="smt">SMT (limited)</option>
+        </optgroup>
       </select>
       <button id="submit" type="submit">{convert_label}</button>
     </form>
@@ -395,11 +419,29 @@ def _ui_html(language: str) -> str:
     <h2>{result_label}</h2>
     <pre id="result"><code></code></pre>
   </main>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
   <script>
     const form = document.getElementById('convert-form');
     const button = document.getElementById('submit');
     const message = document.getElementById('message');
     const result = document.querySelector('#result code');
+    const sourceField = document.getElementById('source');
+    const editor = window.CodeMirror
+      ? CodeMirror.fromTextArea(sourceField, {{
+          mode: 'python',
+          lineNumbers: true,
+          indentUnit: 4,
+          tabSize: 4,
+          indentWithTabs: false,
+          lineWrapping: true
+        }})
+      : null;
+    if (editor) {{
+      editor.getWrapperElement().setAttribute('role', 'textbox');
+      editor.getWrapperElement().setAttribute('aria-label', {json.dumps(source_label, ensure_ascii=False)});
+      editor.getWrapperElement().setAttribute('aria-multiline', 'true');
+    }}
     form.addEventListener('submit', async (event) => {{
       event.preventDefault();
       button.disabled = true;
@@ -413,7 +455,7 @@ def _ui_html(language: str) -> str:
           body: JSON.stringify({{
             action: 'convert',
             input: {{
-              code: document.getElementById('source').value,
+              code: editor ? editor.getValue() : sourceField.value,
               target: document.getElementById('target').value
             }}
           }})

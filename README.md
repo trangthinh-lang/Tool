@@ -1,7 +1,8 @@
 # Python Code Converter — VietOps / Vercel
 
-Microservice chuyển một tập cú pháp Python cơ bản sang C++ hoặc JavaScript,
-có endpoint VietOps và giao diện web `/ui` để nhúng qua `EMBED_PROXY`.
+Microservice chuyển mã Python sang JavaScript bằng bộ chuyển đổi cơ bản, và
+sang nhiều ngôn ngữ qua thư viện py2many; có giao diện `/ui` để nhúng qua
+VietOps `EMBED_PROXY`.
 
 ## Deploy lên Vercel
 
@@ -30,12 +31,19 @@ và `/ui` tới giao diện trên Python Function `/api`; các API được ph�
 Trong VietOps cấu hình Health Endpoint `/health`, Execute Endpoint
 `/v1/execute`, `uiPath` `/ui`, và bật `FORM_API` cùng `EMBED_PROXY`.
 
-Không cần cài package bên ngoài. Chương trình chuyển đổi cũng có thể chạy từ
-command line:
+py2many được cài từ [requirements.txt](./requirements.txt). Khi chạy cục bộ,
+cài dependency bằng `pip install -r requirements.txt`. Chương trình hỗ trợ
+C++, Rust, Go, Julia, Kotlin, Nim, Dart, D, V, Lean, Mojo, Zig và SMT. Mức độ
+hỗ trợ khác nhau theo ngôn ngữ; một số đích đang thử nghiệm. JavaScript vẫn
+dùng bộ chuyển đổi cơ bản riêng. Giao diện dùng CodeMirror 5 từ cdnjs để tô
+màu cú pháp và hiển thị số dòng trong editor.
+
+Chạy từ command line:
 
 ```text
 python Tool.py input.py --target cpp
 python Tool.py input.py --target js --output output.js
+python Tool.py input.py --target rust
 ```
 
 ## API VietOps
@@ -67,6 +75,6 @@ Body ví dụ:
 }
 ```
 
-`input.target` nhận `cpp` hoặc `js`. Các cú pháp Python ngoài tập hỗ trợ được
-trả về bằng HTTP 422; không có lời gọi AI hoặc dịch vụ chuyển đổi bên ngoài.
-Mã C++ sinh ra dùng cú pháp C++20.
+`input.target` nhận `js` hoặc một trong các ngôn ngữ py2many được liệt kê ở
+trên. Các cú pháp không được ngôn ngữ đích hỗ trợ trả về bằng HTTP 422; không
+có lời gọi AI hoặc dịch vụ chuyển đổi bên ngoài.
