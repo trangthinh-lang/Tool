@@ -4,6 +4,15 @@ Microservice chuyển mã Python sang JavaScript bằng bộ chuyển đổi cơ
 sang nhiều ngôn ngữ qua thư viện py2many; có giao diện `/ui` để nhúng qua
 VietOps `EMBED_PROXY`.
 
+## Cấu trúc ứng dụng
+
+- `api/index.py` là entrypoint Python Function của Vercel.
+- `service/router.py` ánh xạ URL và HTTP method tới route handler.
+- `service/routes/` chứa route riêng cho health check, phiên đăng nhập,
+  chuyển đổi/định dạng mã và giao diện.
+- `service/http.py`, `service/security.py` và `service/config.py` dùng chung
+  response/request helpers, xác thực chữ ký và cấu hình.
+
 ## Deploy lên Vercel
 
 ### Tự động deploy từ GitHub
