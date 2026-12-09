@@ -23,8 +23,9 @@ Request; không cần GitHub Actions workflow hoặc Vercel token trong GitHub.
 
 Trong **Vercel → Project → Settings → Environment Variables**, đặt
 `VIETOPS_SHARED_SECRET` (và `VIETOPS_TOOL_SLUG` nếu slug khác
-`python-code-converter`). Không commit secret vào GitHub. Vercel rewrite
-`/health`, `/v1/execute` và `/ui` tới Python Function `/api`.
+`python-code-converter`). Không commit secret vào GitHub. Vercel rewrite `/`
+và `/ui` tới giao diện trên Python Function `/api`; các API được phục vụ tại
+`/health`, `/v1/execute` và `/ui/api/convert`.
 
 Trong VietOps cấu hình Health Endpoint `/health`, Execute Endpoint
 `/v1/execute`, `uiPath` `/ui`, và bật `FORM_API` cùng `EMBED_PROXY`.
@@ -49,8 +50,10 @@ bị từ chối.
 Giao diện `/ui` gửi yêu cầu đến `/ui/api/convert`. Endpoint giao diện chỉ chấp
 nhận request đi qua VietOps Embed Proxy, với `X-VietOps-Proxy: 1` và chữ ký
 `X-VietOps-Proxy-Signature` trên
-`timestamp.slug.userId-or-guest.userEmail`. Đặt `uiPath` là `/ui` và bật
-`EMBED_PROXY` cho tool trong VietOps. Không đưa shared secret vào trình duyệt.
+`timestamp.slug.userId-or-guest.userEmail`. Nếu gateway gửi
+`X-VietOps-Tool-Slug`, chữ ký dùng slug đó; nếu không, dùng
+`VIETOPS_TOOL_SLUG`. Đặt `uiPath` là `/ui` và bật `EMBED_PROXY` cho tool trong
+VietOps. Không đưa shared secret vào trình duyệt.
 
 Body ví dụ:
 

@@ -307,15 +307,24 @@ def _verify_proxy_signature(headers: dict[str, str]) -> bool:
         or not _is_fresh_timestamp(timestamp)
     ):
         return False
-    user_id = headers.get("x-vietops-user-id") or "guest"
-    user_email = headers.get("x-vietops-user-email", "guest")
-    message = f"{timestamp}.{SERVICE_SLUG}.{user_id}.{user_email}"
-    expected = "sha256=" + hmac.new(
-        secret.encode("utf-8"),
-        message.encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
-    return hmac.compare_digest(headers.get("x-vietops-proxy-signature", ""), expected)
+    slug = headers.get("x-vietops-tool-slug") or SERVICE_SLUG
+    raw_user_id = headers.get("x-vietops-user-id", "")
+    user_id = raw_user_id or "guest"
+    user_email = headers.get("x-vietops-user-email", "")
+    payloads = [f"{timestamp}.{slug}.{user_id}.{user_email}"]
+    if not raw_user_id:
+        payloads.append(f"{timestamp}.{slug}.guest.")
+
+    signature = headers.get("x-vietops-proxy-signature", "")
+    for payload in payloads:
+        expected = "sha256=" + hmac.new(
+            secret.encode("utf-8"),
+            payload.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        if hmac.compare_digest(signature, expected):
+            return True
+    return False
 
 
 async def _send_ui(send: Any, language: str) -> None:
