@@ -1,8 +1,8 @@
-# Python Code Converter — VietOps / Vercel
+# Code Converter — VietOps / Vercel
 
-Microservice chuyển mã Python sang JavaScript bằng bộ chuyển đổi cơ bản, và
-sang nhiều ngôn ngữ qua thư viện py2many; có giao diện `/ui` để nhúng qua
-VietOps `EMBED_PROXY`.
+Microservice chuyển đổi mã cục bộ giữa Python, JavaScript, TypeScript, Java,
+C#, Go, C++, Rust, PHP và Kotlin; Python còn có thêm các đích py2many. Giao diện
+`/ui` có thể nhúng qua VietOps `EMBED_PROXY`.
 
 ## Cấu trúc ứng dụng
 
@@ -59,11 +59,17 @@ cơ sở dữ liệu lịch sử; lịch sử chỉ có trên cùng trình duy�
 hoặc xóa toàn bộ lịch sử.
 
 py2many và Black được cài từ [requirements.txt](./requirements.txt). Khi chạy
-cục bộ, cài dependency bằng `pip install -r requirements.txt`. Chương trình hỗ trợ
-C++, Rust, Go, Julia, Kotlin, Nim, Dart, D, V, Lean, Mojo, Zig và SMT. Mức độ
-hỗ trợ khác nhau theo ngôn ngữ; một số đích đang thử nghiệm. JavaScript vẫn
-dùng bộ chuyển đổi cơ bản riêng. Giao diện dùng CodeMirror 5 từ cdnjs để tô
-màu cú pháp và hiển thị số dòng trong editor.
+cục bộ, cài dependency bằng `pip install -r requirements.txt`. Python tiếp tục
+hỗ trợ các đích py2many: C++, Rust, Go, Julia, Kotlin, Nim, Dart, D, V, Lean,
+Mojo, Zig và SMT. Adapter trung gian cục bộ hỗ trợ chuyển giữa Python,
+JavaScript, TypeScript, Java, C#, Go, C++, Rust, PHP và Kotlin mà không gửi mã
+đến dịch vụ bên ngoài. Adapter này hiện chỉ hỗ trợ gán biến đơn giản, số/chuỗi,
+cộng-trừ-nhân, so sánh và lệnh in một giá trị; ngoài các wrapper `main` cơ bản,
+nội dung hàm, vòng lặp, class, lời gọi thư viện và cú pháp khác sẽ báo lỗi thay vì
+được chuyển đổi âm thầm. Python → JavaScript
+và các đích py2many hiện có vẫn dùng bộ chuyển chuyên biệt; các đích py2many
+ngoài nhóm 10 ngôn ngữ trên chỉ nhận Python làm nguồn. Giao diện dùng CodeMirror
+5 từ cdnjs để tô màu cú pháp và hiển thị số dòng trong editor.
 
 Chạy từ command line:
 
@@ -71,7 +77,11 @@ Chạy từ command line:
 python Tool.py input.py --target cpp
 python Tool.py input.py --target js --output output.js
 python Tool.py input.py --target rust
+python Tool.py input.js --source js --target python
 ```
+
+`--source` mặc định là `python`; các ngôn ngữ nguồn khác dùng mã ngắn như
+`js`, `ts`, `java`, `csharp`, `go`, `cpp`, `rust`, `php` và `kotlin`.
 
 ## API VietOps
 
@@ -97,11 +107,14 @@ Body ví dụ:
   "action": "convert",
   "input": {
     "code": "name = \"VietOps\"\nprint(name)",
+    "sourceLanguage": "python",
     "target": "js"
   }
 }
 ```
 
-`input.target` nhận `js` hoặc một trong các ngôn ngữ py2many được liệt kê ở
-trên. Các cú pháp không được ngôn ngữ đích hỗ trợ trả về bằng HTTP 422; không
-có lời gọi AI hoặc dịch vụ chuyển đổi bên ngoài.
+`input.sourceLanguage` nhận `python`, `js`, `ts`, `java`, `csharp`, `go`, `cpp`,
+`rust`, `php` hoặc `kotlin`; có thể bỏ qua với client cũ để dùng Python.
+`input.target` nhận một trong 10 ngôn ngữ đó. Khi nguồn là Python, API còn nhận
+các đích py2many được liệt kê ở trên. Cú pháp ngoài phạm vi adapter trả về HTTP
+422. Không có lời gọi AI hoặc dịch vụ chuyển đổi bên ngoài.

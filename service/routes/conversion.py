@@ -7,9 +7,10 @@ from typing import Any
 
 from Tool import (
     ConversionError,
-    SUPPORTED_TARGETS,
+    SOURCE_LANGUAGES,
+    TARGETS_BY_SOURCE,
     TARGET_NAMES,
-    convert_code,
+    convert_between_languages,
     format_python_code,
 )
 from service.http import (
@@ -127,6 +128,7 @@ async def convert_and_respond(
         )
         return
     code = input_data.get("code")
+    source_language = input_data.get("sourceLanguage", "python")
     target = input_data.get("target")
     if not isinstance(code, str) or not code.strip():
         await send_json(
@@ -134,20 +136,38 @@ async def convert_and_respond(
             400,
             {
                 "status": "error",
-                "summary": "input.code phải là chuỗi Python không rỗng.",
+                "summary": "input.code phải là mã nguồn không rỗng.",
             },
             language,
             request_id,
         )
         return
-    if target not in SUPPORTED_TARGETS:
-        supported = ", ".join(SUPPORTED_TARGETS)
+    if (
+        not isinstance(source_language, str)
+        or source_language not in SOURCE_LANGUAGES
+    ):
         await send_json(
             send,
             400,
             {
                 "status": "error",
-                "summary": f"Ngôn ngữ đích không hợp lệ. Hỗ trợ: {supported}.",
+                "summary": "Ngôn ngữ nguồn không hợp lệ.",
+            },
+            language,
+            request_id,
+        )
+        return
+    if target not in TARGETS_BY_SOURCE[source_language]:
+        supported = ", ".join(TARGETS_BY_SOURCE[source_language])
+        await send_json(
+            send,
+            400,
+            {
+                "status": "error",
+                "summary": (
+                    f"Không hỗ trợ chuyển từ {SOURCE_LANGUAGES[source_language]} "
+                    f"sang đích này. Các ngôn ngữ đích hỗ trợ: {supported}."
+                ),
             },
             language,
             request_id,
@@ -155,7 +175,7 @@ async def convert_and_respond(
         return
 
     try:
-        converted = convert_code(code, target)
+        converted = convert_between_languages(code, source_language, target)
     except ConversionError as exc:
         await send_json(
             send, 422, {"status": "error", "summary": str(exc)}, language, request_id
@@ -163,12 +183,13 @@ async def convert_and_respond(
         return
 
     target_name = TARGET_NAMES[target]
+    source_name = SOURCE_LANGUAGES[source_language]
     await send_json(
         send,
         200,
         {
             "status": "ok",
-            "summary": f"Đã chuyển mã Python sang {target_name}.",
+            "summary": f"Đã chuyển mã {source_name} sang {target_name}.",
             "output": {"code": converted, "language": target},
         },
         language,

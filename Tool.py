@@ -1,4 +1,4 @@
-"""Transpile Python to JavaScript or languages supported by py2many."""
+"""Convert Python and a portable subset of common programming languages."""
 
 from __future__ import annotations
 
@@ -11,9 +11,12 @@ import sys
 from pathlib import Path
 from typing import Iterable
 
-
-class ConversionError(Exception):
-    """Raised when Python syntax is outside the converter's supported subset."""
+from portable import (
+    ConversionError,
+    PORTABLE_TARGETS,
+    SOURCE_LANGUAGES,
+    convert_portable,
+)
 
 
 PY2MANY_LANGUAGES = {
@@ -32,7 +35,21 @@ PY2MANY_LANGUAGES = {
     "smt": "SMT",
 }
 TARGET_NAMES = {"js": "JavaScript", **PY2MANY_LANGUAGES}
+TARGET_NAMES.update(
+    {
+        "python": "Python",
+        "ts": "TypeScript",
+        "java": "Java",
+        "csharp": "C#",
+        "php": "PHP",
+    }
+)
 SUPPORTED_TARGETS = tuple(TARGET_NAMES)
+SUPPORTED_SOURCE_LANGUAGES = tuple(SOURCE_LANGUAGES)
+TARGETS_BY_SOURCE = {
+    source: SUPPORTED_TARGETS if source == "python" else PORTABLE_TARGETS
+    for source in SUPPORTED_SOURCE_LANGUAGES
+}
 
 
 class Converter:
@@ -410,6 +427,24 @@ def convert_code(source: str, target: str) -> str:
     return outputs[0]
 
 
+def convert_between_languages(
+    source: str, source_language: str, target: str
+) -> str:
+    if source_language not in SOURCE_LANGUAGES:
+        raise ConversionError(f"Unsupported source language: {source_language}")
+    if target not in TARGETS_BY_SOURCE[source_language]:
+        supported = ", ".join(TARGETS_BY_SOURCE[source_language])
+        raise ConversionError(
+            f"Unsupported target for {SOURCE_LANGUAGES[source_language]}. "
+            f"Supported targets: {supported}."
+        )
+    if source_language == "python" and target in SUPPORTED_TARGETS:
+        if target in ("python", "ts", "java", "csharp", "php"):
+            return convert_portable(source, source_language, target)
+        return convert_code(source, target)
+    return convert_portable(source, source_language, target)
+
+
 def format_python_code(source: str) -> str:
     try:
         import black
@@ -510,9 +545,16 @@ def _is_main_guard(node: ast.If) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Transpile Python code to JavaScript and py2many target languages."
+        description="Convert source code to a supported target language."
     )
-    parser.add_argument("input", type=Path, help="Python source file to convert")
+    parser.add_argument("input", type=Path, help="source file to convert")
+    parser.add_argument(
+        "-s",
+        "--source",
+        choices=SUPPORTED_SOURCE_LANGUAGES,
+        default="python",
+        help="input language (default: python)",
+    )
     parser.add_argument(
         "-t",
         "--target",
@@ -525,7 +567,7 @@ def main() -> int:
 
     try:
         source = args.input.read_text(encoding="utf-8")
-        converted = convert_code(source, args.target)
+        converted = convert_between_languages(source, args.source, args.target)
         if args.output:
             args.output.write_text(converted, encoding="utf-8")
         else:

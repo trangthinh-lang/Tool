@@ -3,6 +3,8 @@
 import json
 from typing import Any
 
+from Tool import SOURCE_LANGUAGES, TARGETS_BY_SOURCE, TARGET_NAMES
+
 
 async def handle(send: Any, language: str) -> None:
     encoded = ui_html(language).encode("utf-8")
@@ -29,16 +31,22 @@ async def handle(send: Any, language: str) -> None:
 
 def ui_html(language: str) -> str:
     title = (
-        "Python Code Converter" if language == "en" else "Công cụ chuyển đổi mã Python"
+        "Code Converter" if language == "en" else "Công cụ chuyển đổi mã nguồn"
     )
     description = (
-        "Edit Python in the code editor, then transpile it to JavaScript or a py2many target."
+        "Choose a source and target language to convert code locally."
         if language == "en"
-        else "Nhập mã trong editor rồi chuyển Python sang JavaScript hoặc các ngôn ngữ py2many hỗ trợ."
+        else "Chọn ngôn ngữ nguồn và ngôn ngữ đích để chuyển đổi mã cục bộ."
     )
     convert_label = "Convert code" if language == "en" else "Chuyển đổi mã"
     format_label = "Format Python" if language == "en" else "Định dạng Python"
-    source_label = "Python source code" if language == "en" else "Mã nguồn Python"
+    source_language_label = "Input language" if language == "en" else "Ngôn ngữ nguồn"
+    source_language_note = (
+        "The local adapter supports simple assignments, basic arithmetic, comparisons, and printing one value."
+        if language == "en"
+        else "Adapter cục bộ hỗ trợ gán biến, cộng-trừ-nhân, so sánh và in một giá trị."
+    )
+    source_label = "Source code" if language == "en" else "Mã nguồn"
     target_label = "Output language" if language == "en" else "Ngôn ngữ đích"
     result_label = "Converted code" if language == "en" else "Mã sau chuyển đổi"
     history_link_label = "View history" if language == "en" else "Xem lịch sử dịch mã"
@@ -59,6 +67,83 @@ def ui_html(language: str) -> str:
         else "Lưu trên trình duyệt này, tách theo từng tài khoản VietOps; giữ tối đa 20 lần chuyển gần nhất."
     )
     clear_history_label = "Clear history" if language == "en" else "Xóa lịch sử"
+    source_options = "\n".join(
+        f'<option value="{key}">{name}</option>'
+        for key, name in SOURCE_LANGUAGES.items()
+    )
+    primary_targets = (
+        "js",
+        "python",
+        "ts",
+        "java",
+        "csharp",
+        "go",
+        "cpp",
+        "rust",
+        "php",
+        "kotlin",
+    )
+    secondary_targets = tuple(
+        target for target in TARGET_NAMES if target not in primary_targets
+    )
+    target_options = "\n".join(
+        f'<option value="{target}">{TARGET_NAMES[target]}</option>'
+        for target in primary_targets
+    )
+    secondary_target_options = "\n".join(
+        f'<option value="{target}">{TARGET_NAMES[target]}</option>'
+        for target in secondary_targets
+    )
+    language_modes = {
+        "python": "python",
+        "js": "javascript",
+        "ts": "text/typescript",
+        "java": "text/x-java",
+        "csharp": "text/x-csharp",
+        "go": "text/x-go",
+        "cpp": "text/x-c++src",
+        "rust": "text/x-rustsrc",
+        "php": "application/x-httpd-php",
+        "kotlin": "text/x-kotlin",
+    }
+    source_examples = {
+        "python": 'name = "VietOps"\nprint(name)',
+        "js": 'let name = "VietOps";\nconsole.log(name);',
+        "ts": 'const name: string = "VietOps";\nconsole.log(name);',
+        "java": (
+            "class Main {\n"
+            "    public static void main(String[] args) {\n"
+            '        String name = "VietOps";\n'
+            "        System.out.println(name);\n"
+            "    }\n"
+            "}"
+        ),
+        "csharp": (
+            "using System;\n"
+            "class Program {\n"
+            "    static void Main() {\n"
+            '        string name = "VietOps";\n'
+            "        Console.WriteLine(name);\n"
+            "    }\n"
+            "}"
+        ),
+        "go": (
+            'package main\nimport "fmt"\nfunc main() {\n'
+            '    name := "VietOps"\n    fmt.Println(name)\n}'
+        ),
+        "cpp": (
+            "#include <iostream>\nint main() {\n"
+            '    auto name = "VietOps";\n'
+            "    std::cout << name << std::endl;\n"
+            "    return 0;\n}"
+        ),
+        "rust": (
+            'fn main() {\n    let name = "VietOps";\n'
+            "    println!(\"{}\", name);\n}"
+        ),
+        "php": '<?php\n$name = "VietOps";\necho $name;',
+        "kotlin": 'fun main() {\n    val name = "VietOps"\n    println(name)\n}',
+    }
     ui_text = {
         "loginRequired": (
             "Sign in to VietOps and reopen this tool from the portal."
@@ -146,28 +231,21 @@ def ui_html(language: str) -> str:
     <p id="session-status" role="status" aria-live="polite">{session_loading}</p>
     <nav aria-label="{history_title}"><a href="#history-panel">{history_link_label}</a></nav>
     <form id="convert-form">
+      <label for="source-language">{source_language_label}</label>
+      <select id="source-language" disabled>
+        {source_options}
+      </select>
+      <small>{source_language_note}</small>
       <label for="source">{source_label}</label>
       <textarea id="source" spellcheck="false">name = "VietOps"
 print(name)</textarea>
       <label for="target">{target_label}</label>
       <select id="target" disabled>
-        <option value="js">JavaScript (basic)</option>
-        <optgroup label="py2many">
-          <option value="cpp">C++</option>
-          <option value="rust">Rust</option>
-          <option value="go">Go (beta)</option>
-          <option value="julia">Julia (beta)</option>
-          <option value="kotlin">Kotlin (beta)</option>
-          <option value="nim">Nim (beta)</option>
-          <option value="dart">Dart (beta)</option>
-          <option value="dlang">D (beta)</option>
-          <option value="vlang">V (beta)</option>
+        <optgroup label="Common languages">
+          {target_options}
         </optgroup>
-        <optgroup label="Experimental / limited py2many targets">
-          <option value="lean">Lean (proof of concept)</option>
-          <option value="mojo">Mojo (experimental)</option>
-          <option value="zig">Zig (experimental)</option>
-          <option value="smt">SMT (limited)</option>
+        <optgroup label="Additional Python targets">
+          {secondary_target_options}
         </optgroup>
       </select>
       <button id="format-code" type="button" disabled>{format_label}</button>
@@ -189,6 +267,12 @@ print(name)</textarea>
   </main>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/clike/clike.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/go/go.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/rust/rust.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/php/php.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/kotlin/kotlin.min.js"></script>
   <script>
     const form = document.getElementById('convert-form');
     const button = document.getElementById('submit');
@@ -196,8 +280,15 @@ print(name)</textarea>
     const message = document.getElementById('message');
     const result = document.querySelector('#result code');
     const sourceField = document.getElementById('source');
+    const sourceLanguageField = document.getElementById('source-language');
     const targetField = document.getElementById('target');
-    const supportedTargets = new Set(Array.from(targetField.options, option => option.value));
+    const sourceLanguages = {json.dumps(SOURCE_LANGUAGES, ensure_ascii=False)};
+    const targetsBySource = {json.dumps(TARGETS_BY_SOURCE, ensure_ascii=False)};
+    const targetNames = {json.dumps(TARGET_NAMES, ensure_ascii=False)};
+    const languageModes = {json.dumps(language_modes, ensure_ascii=False)};
+    const sourceExamples = {json.dumps(source_examples, ensure_ascii=False)};
+    const supportedSourceLanguages = new Set(Object.keys(sourceLanguages));
+    const supportedTargets = new Set(Object.keys(targetNames));
     const sessionStatus = document.getElementById('session-status');
     const historyAccess = document.getElementById('history-access');
     const historyContent = document.getElementById('history-content');
@@ -225,11 +316,57 @@ print(name)</textarea>
     let historyKey = null;
     let historyItems = [];
     let historyReady = false;
+    let sourceEdited = false;
+    let settingExample = false;
+
+    if (editor) {{
+      editor.on('change', () => {{
+        if (!settingExample) {{
+          sourceEdited = true;
+        }}
+      }});
+    }} else {{
+      sourceField.addEventListener('input', () => {{
+        sourceEdited = true;
+      }});
+    }}
 
     function setSessionAccess(enabled) {{
+      sourceLanguageField.disabled = !enabled;
       targetField.disabled = !enabled;
       button.disabled = !enabled;
-      formatButton.disabled = !enabled;
+      formatButton.disabled = !enabled || sourceLanguageField.value !== 'python';
+    }}
+
+    function updateLanguageOptions() {{
+      const availableTargets = new Set(targetsBySource[sourceLanguageField.value] || []);
+      Array.from(targetField.options).forEach(option => {{
+        option.disabled = !availableTargets.has(option.value);
+      }});
+      if (!availableTargets.has(targetField.value)) {{
+        const firstAvailable = Array.from(targetField.options).find(option => availableTargets.has(option.value));
+        if (firstAvailable) {{
+          targetField.value = firstAvailable.value;
+        }}
+      }}
+      formatButton.disabled = !historyKey || sourceLanguageField.value !== 'python';
+      if (editor) {{
+        editor.setOption('mode', languageModes[sourceLanguageField.value] || 'text/plain');
+      }}
+    }}
+
+    function showSourceExample() {{
+      if (sourceEdited) {{
+        return;
+      }}
+      settingExample = true;
+      const example = sourceExamples[sourceLanguageField.value];
+      if (editor) {{
+        editor.setValue(example);
+      }} else {{
+        sourceField.value = example;
+      }}
+      settingExample = false;
     }}
 
     function persistHistory(items) {{
@@ -254,7 +391,8 @@ print(name)</textarea>
         const item = document.createElement('li');
         item.className = 'history-item';
         const title = document.createElement('strong');
-        title.textContent = `${{uiText.recorded}} ${{entry.target.toUpperCase()}} · ${{new Date(entry.createdAt).toLocaleString()}}`;
+        const entrySource = entry.sourceLanguage || 'python';
+        title.textContent = `${{uiText.recorded}} ${{sourceLanguages[entrySource]}} → ${{targetNames[entry.target]}} · ${{new Date(entry.createdAt).toLocaleString()}}`;
         const preview = document.createElement('pre');
         preview.className = 'history-preview';
         preview.textContent = entry.source.slice(0, 240);
@@ -267,6 +405,9 @@ print(name)</textarea>
           }} else {{
             sourceField.value = entry.source;
           }}
+          sourceEdited = true;
+          sourceLanguageField.value = entrySource;
+          updateLanguageOptions();
           targetField.value = entry.target;
           result.textContent = entry.output;
           message.textContent = '';
@@ -310,6 +451,11 @@ print(name)</textarea>
           if (!Array.isArray(parsed) || parsed.some((entry) =>
             !entry || typeof entry.id !== 'string' || typeof entry.source !== 'string' ||
             typeof entry.target !== 'string' || !supportedTargets.has(entry.target) ||
+            (entry.sourceLanguage !== undefined && (
+              typeof entry.sourceLanguage !== 'string' ||
+              !supportedSourceLanguages.has(entry.sourceLanguage)
+            )) ||
+            !(targetsBySource[entry.sourceLanguage || 'python'] || []).includes(entry.target) ||
             typeof entry.output !== 'string' ||
             !Number.isFinite(entry.createdAt)
           )) {{
@@ -322,6 +468,7 @@ print(name)</textarea>
           historyReady = false;
           historyMessage.textContent = `${{uiText.historyLoadError}} ${{error instanceof Error ? error.message : String(error)}}`;
         }}
+        updateLanguageOptions();
         setSessionAccess(true);
       }} catch (error) {{
         sessionStatus.replaceChildren();
@@ -351,8 +498,13 @@ print(name)</textarea>
       }}
     }});
 
+    sourceLanguageField.addEventListener('change', () => {{
+      showSourceExample();
+      updateLanguageOptions();
+    }});
+
     formatButton.addEventListener('click', async () => {{
-      if (!historyKey) {{
+      if (!historyKey || sourceLanguageField.value !== 'python') {{
         return;
       }}
       formatButton.disabled = true;
@@ -386,7 +538,7 @@ print(name)</textarea>
       }} catch (error) {{
         message.textContent = error instanceof Error ? error.message : String(error);
       }} finally {{
-        formatButton.disabled = !historyKey;
+        formatButton.disabled = !historyKey || sourceLanguageField.value !== 'python';
       }}
     }});
 
@@ -403,7 +555,8 @@ print(name)</textarea>
             action: 'convert',
             input: {{
               code: editor ? editor.getValue() : sourceField.value,
-              target: document.getElementById('target').value
+              sourceLanguage: sourceLanguageField.value,
+              target: targetField.value
             }}
           }})
         }});
@@ -416,6 +569,7 @@ print(name)</textarea>
           id: `${{Date.now()}}-${{Math.random().toString(36).slice(2)}}`,
           createdAt: Date.now(),
           source: editor ? editor.getValue() : sourceField.value,
+          sourceLanguage: sourceLanguageField.value,
           target: targetField.value,
           output: data.output.code
         }};
