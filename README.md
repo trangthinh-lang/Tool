@@ -61,15 +61,16 @@ hoặc xóa toàn bộ lịch sử.
 py2many và Black được cài từ [requirements.txt](./requirements.txt). Khi chạy
 cục bộ, cài dependency bằng `pip install -r requirements.txt`. Python tiếp tục
 hỗ trợ các đích py2many: C++, Rust, Go, Julia, Kotlin, Nim, Dart, D, V, Lean,
-Mojo, Zig và SMT. Adapter trung gian cục bộ hỗ trợ chuyển giữa Python,
-JavaScript, TypeScript, Java, C#, Go, C++, Rust, PHP và Kotlin mà không gửi mã
-đến dịch vụ bên ngoài. Adapter này hiện chỉ hỗ trợ gán biến đơn giản, số/chuỗi,
-cộng-trừ-nhân, so sánh và lệnh in một giá trị; ngoài các wrapper `main` cơ bản,
-nội dung hàm, vòng lặp, class, lời gọi thư viện và cú pháp khác sẽ báo lỗi thay vì
-được chuyển đổi âm thầm. Python → JavaScript
-và các đích py2many hiện có vẫn dùng bộ chuyển chuyên biệt; các đích py2many
-ngoài nhóm 10 ngôn ngữ trên chỉ nhận Python làm nguồn. Giao diện dùng CodeMirror
-5 từ cdnjs để tô màu cú pháp và hiển thị số dòng trong editor.
+Mojo, Zig và SMT (và tự động fallback sang bộ dịch IR cục bộ cho C++/Rust/Go/Kotlin
+khi py2many không hỗ trợ cú pháp đó). Bộ dịch IR cục bộ (`transpiler/`) hỗ trợ
+chuyển hai chiều giữa Python, JavaScript, TypeScript, Java, C#, Go, C++, Rust,
+PHP và Kotlin hoàn toàn không dùng AI hay dịch vụ bên ngoài, bao gồm: hàm, đệ quy,
+`async`/`await`, lambda/arrow function, class/struct, `if`/`elif`/`else`, vòng lặp
+`for`/`while`/`foreach`, mảng/danh sách, map/dict, destructuring, regex, template
+string/f-string, `try`/`catch`/`throw`, chia thực/nguyên, suy luận kiểu tĩnh tự động
+và ánh xạ các hàm toán học/chuỗi chuẩn. Các đích py2many ngoài nhóm 10 ngôn ngữ trên
+chỉ nhận Python làm nguồn. Giao diện dùng CodeMirror 5 từ cdnjs để tô màu cú pháp
+và hiển thị số dòng trong editor.
 
 Chạy từ command line:
 

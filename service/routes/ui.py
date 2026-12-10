@@ -42,9 +42,9 @@ def ui_html(language: str) -> str:
     format_label = "Format Python" if language == "en" else "Định dạng Python"
     source_language_label = "Input language" if language == "en" else "Ngôn ngữ nguồn"
     source_language_note = (
-        "The local adapter supports simple assignments, basic arithmetic, comparisons, and printing one value."
+        "Local deterministic transpiler (no AI): supports functions, recursion, async/await, lambdas, classes/structs, if/elif/else, for/while loops, lists/maps, destructuring, regex, try/catch, and math/string helpers."
         if language == "en"
-        else "Adapter cục bộ hỗ trợ gán biến, cộng-trừ-nhân, so sánh và in một giá trị."
+        else "Bộ dịch cục bộ không dùng AI: hỗ trợ hàm, đệ quy, async/await, lambda, class/struct, if/elif/else, vòng lặp for/while, mảng/map, destructuring, regex, try/catch và các hàm toán học/chuỗi."
     )
     source_label = "Source code" if language == "en" else "Mã nguồn"
     target_label = "Output language" if language == "en" else "Ngôn ngữ đích"

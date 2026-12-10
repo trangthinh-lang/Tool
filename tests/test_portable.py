@@ -90,11 +90,11 @@ class PortableConversionTests(unittest.TestCase):
         self.assertIn("($name . '!')", converted)
         self.assertIn("$count = (1 + 2);", converted)
 
-    def test_static_targets_reject_type_changes_and_unsupported_division(self):
+    def test_static_targets_reject_type_changes_and_preserve_float_division(self):
         with self.assertRaises(ConversionError):
             convert_between_languages('value = 1\nvalue = "text"', "python", "ts")
-        with self.assertRaises(ConversionError):
-            convert_between_languages("value = 5 / 2", "python", "java")
+        java_div = convert_between_languages("value = 5 / 2\nprint(value)", "python", "java")
+        self.assertIn("((double) 5 / 2)", java_div)
 
     def test_unsupported_syntax_returns_a_conversion_error(self):
         with self.assertRaises(ConversionError):
