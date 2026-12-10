@@ -52,6 +52,7 @@ from transpiler.ir import (
     Pass,
     Print,
     Program,
+    ReadInput,
     RegexLit,
     Return,
     Slice,
@@ -202,6 +203,7 @@ class BraceParser:
         self.enums: list[EnumDef] = []
         self.functions: list[FuncDef] = []
         self.statements: list[Stmt] = []
+        self.type_aliases: dict[str, IRType] = {}
         self._in_class: str | None = None
 
     # ------------------------------------------------------------------
@@ -430,6 +432,24 @@ class BraceParser:
             else:
                 while not self._at_stmt_end():
                     self._advance(skip_nl=False)
+            self._consume_semicolon_or_newline()
+            return True
+
+        # C++ `using ll = long long;` / `typedef long long ll;`
+        if self.language == "cpp" and tok.value == "using" and self._peek(1).kind == "IDENT" and self._peek(2).value == "=":
+            self._advance()  # using
+            alias = self._expect("IDENT").value
+            self._expect("OP", "=")
+            aliased_type = self._parse_type()
+            self.type_aliases[alias] = aliased_type
+            self._consume_semicolon_or_newline()
+            return True
+
+        if self.language == "cpp" and tok.value == "typedef":
+            self._advance()
+            aliased_type = self._parse_type()
+            alias = self._expect("IDENT").value
+            self.type_aliases[alias] = aliased_type
             self._consume_semicolon_or_newline()
             return True
 
@@ -1094,9 +1114,11 @@ class BraceParser:
             return None
 
     def _parse_type(self) -> IRType:
-        # C++/Rust qualifiers: const, &mut, &, *
+        # C++/Rust qualifiers: const, &mut, &, *, unsigned, signed
+        has_signedness = False
         while self._peek().value in ("const", "&", "*", "mut", "unsigned", "signed"):
-            self._advance()
+            if self._advance().value in ("unsigned", "signed"):
+                has_signedness = True
 
         # Go slice `[]T` or map `map[K]V`
         if self._match("PUNC", "["):
@@ -1106,9 +1128,17 @@ class BraceParser:
 
         tok = self._peek()
         if tok.kind != "IDENT":
+            if has_signedness:
+                return INT_TYPE
             raise ConversionError(f"Expected type name at line {tok.line}, got {tok.value!r}.")
 
         name = self._advance().value
+        # C++ multi-word primitive types: `long long`, `long double`, `long int`, `short int`
+        if self.language == "cpp":
+            while name in ("long", "short") and self._peek().kind == "IDENT" and self._peek().value in ("long", "int", "double"):
+                nxt = self._advance().value
+                name = "double" if nxt == "double" else "long"
+
         # Qualified name like std::string, std::vector, java.util.List
         while self._peek().value in ("::", "."):
             self._advance()
@@ -1137,7 +1167,9 @@ class BraceParser:
             else:
                 base = ClassType(name)
         else:
-            if name in _PRIMITIVE_TYPE_NAMES:
+            if name in self.type_aliases:
+                base = self.type_aliases[name]
+            elif name in _PRIMITIVE_TYPE_NAMES:
                 base = _PRIMITIVE_TYPE_NAMES[name]
             else:
                 base = ClassType(name)
@@ -1229,14 +1261,27 @@ class BraceParser:
             if tok.value == "println!" and self.language == "rust":
                 return [self._parse_rust_println()]
             if tok.value == "std" and self._peek(1).value == "::" and self._peek(2).value == "cout":
-                return [self._parse_cpp_cout()]
+                return self._parse_cpp_cout()
             if tok.value == "cout" and self._peek(1).value == "<<":
-                return [self._parse_cpp_cout()]
+                return self._parse_cpp_cout()
+            if tok.value == "std" and self._peek(1).value == "::" and self._peek(2).value == "cin":
+                return [self._parse_cpp_cin()]
+            if tok.value == "cin" and self._peek(1).value == ">>":
+                return [self._parse_cpp_cin()]
+            # Skip C++ fast-IO boilerplate: ios::sync_with_stdio(...); cin.tie(...);
+            if self.language == "cpp" and (
+                (tok.value in ("ios", "ios_base") and self._peek(1).value == "::")
+                or (tok.value in ("cin", "cout") and self._peek(1).value == "." and self._peek(2).value == "tie")
+            ):
+                while not self._at_stmt_end():
+                    self._advance(skip_nl=False)
+                self._consume_semicolon_or_newline()
+                return []
 
-        # Variable declarations
-        decl = self._try_parse_var_decl()
-        if decl is not None:
-            return [decl]
+        # Variable declarations (single or comma-separated multi-decl)
+        decls = self._try_parse_var_decl()
+        if decls is not None:
+            return decls
 
         # Prefix ++x / --x
         if tok.kind == "OP" and tok.value in ("++", "--"):
@@ -1263,12 +1308,17 @@ class BraceParser:
             self._consume_semicolon_or_newline()
             return [VarDecl(name=expr.name, value=val, lineno=tok.line)]
 
-        # Assignment `=`
+        # Assignment `=` (supports chained assignment `a = b = c = 0;`)
         if self._match("OP", "="):
+            targets: list[Expr] = [expr]
             val = self._parse_expr()
+            while self._match("OP", "="):
+                targets.append(val)
+                val = self._parse_expr()
             # Go `arr = append(arr, x)` -> `arr.push(x)`
             if (
-                self.language == "go"
+                len(targets) == 1
+                and self.language == "go"
                 and isinstance(expr, Var)
                 and isinstance(val, Call)
                 and val.func == "append"
@@ -1284,7 +1334,13 @@ class BraceParser:
                     )
                 ]
             self._consume_semicolon_or_newline()
-            return [Assign(target=expr, value=val, lineno=tok.line)]
+            if len(targets) == 1:
+                return [Assign(target=targets[0], value=val, lineno=tok.line)]
+            # Right-to-left chained assignment: `a = b = 0` -> `b = 0; a = b`
+            stmts: list[Stmt] = [Assign(target=targets[-1], value=val, lineno=tok.line)]
+            for idx in range(len(targets) - 2, -1, -1):
+                stmts.append(Assign(target=targets[idx], value=targets[idx + 1], lineno=tok.line))
+            return stmts
 
         # Augmented assignment `+=`, `-=`, `*=`, `/=`, `%=`
         if self._peek().kind == "OP" and self._peek().value in ("+=", "-=", "*=", "/=", "%=", "//="):
@@ -1404,32 +1460,66 @@ class BraceParser:
             f'Rust print formatting at line {tok.line} is outside the portable subset; use println!("{{}}", value).'
         )
 
-    def _parse_cpp_cout(self) -> Print:
+    def _parse_cpp_cin(self) -> ReadInput:
+        tok = self._peek()
+        if self._match("IDENT", "std"):
+            self._expect("OP", "::")
+        self._expect("IDENT", "cin")
+        targets: list[Expr] = []
+        while self._match("OP", ">>"):
+            targets.append(self._parse_postfix())
+        self._consume_semicolon_or_newline()
+        return ReadInput(targets=targets, lineno=tok.line)
+
+    def _parse_cpp_cout(self) -> list[Stmt]:
         tok = self._peek()
         if self._match("IDENT", "std"):
             self._expect("OP", "::")
         self._expect("IDENT", "cout")
-        args: list[Expr] = []
+        lines_parts: list[list[Expr]] = [[]]
         while self._match("OP", "<<"):
-            # Skip std::endl / "\n"
             saved = self._save()
             if self._peek().value == "std" and self._peek(1).value == "::" and self._peek(2).value == "endl":
                 self._advance()
                 self._advance()
                 self._advance()
+                lines_parts.append([])
                 continue
             if self._peek().kind == "IDENT" and self._peek().value == "endl":
                 self._advance()
+                lines_parts.append([])
                 continue
             self._restore(saved)
             expr = self._parse_expr(stop_at_shift=True)
-            if isinstance(expr, Literal) and expr.value in ("\n", " "):
+            if isinstance(expr, Literal) and isinstance(expr.value, str) and "\n" in expr.value:
+                segs = expr.value.split("\n")
+                for i, seg in enumerate(segs):
+                    if seg:
+                        lines_parts[-1].append(Literal(seg, lineno=tok.line))
+                    if i < len(segs) - 1:
+                        lines_parts.append([])
                 continue
-            args.append(expr)
+            lines_parts[-1].append(expr)
         self._consume_semicolon_or_newline()
-        return Print(args=args, lineno=tok.line)
 
-    def _try_parse_var_decl(self) -> Stmt | None:
+        prints: list[Stmt] = []
+        for parts in lines_parts:
+            if not parts:
+                continue
+            # If parts are space-separated items like `a << " " << b`, use Print(args)
+            if len(parts) == 1:
+                prints.append(Print(args=parts, lineno=tok.line))
+            elif all(
+                not (isinstance(p, Literal) and isinstance(p.value, str) and p.value.endswith(" ") and p.value != " ")
+                for p in parts
+            ) and any(isinstance(p, Literal) and p.value == " " for p in parts):
+                filtered = [p for p in parts if not (isinstance(p, Literal) and p.value == " ")]
+                prints.append(Print(args=filtered, lineno=tok.line))
+            else:
+                prints.append(Print(args=[InterpolatedString(parts=parts, lineno=tok.line)], lineno=tok.line))
+        return prints or [Print(args=[], lineno=tok.line)]
+
+    def _try_parse_var_decl(self) -> list[Stmt] | None:
         saved = self._save()
         tok = self._peek()
         try:
@@ -1460,9 +1550,11 @@ class BraceParser:
                     self._expect("OP", "=")
                     val = self._parse_expr()
                     self._consume_semicolon_or_newline()
-                    return DestructureObj(
-                        bindings=bindings, value=val, is_const=is_const, lineno=tok.line
-                    )
+                    return [
+                        DestructureObj(
+                            bindings=bindings, value=val, is_const=is_const, lineno=tok.line
+                        )
+                    ]
 
                 # JS/TS array destructuring: const [a, b] = expr;
                 if self.language in ("js", "ts") and self._peek().value == "[":
@@ -1476,35 +1568,49 @@ class BraceParser:
                     self._expect("OP", "=")
                     val = self._parse_expr()
                     self._consume_semicolon_or_newline()
-                    return DestructureList(
-                        names=names, value=val, is_const=is_const, lineno=tok.line
-                    )
+                    return [
+                        DestructureList(
+                            names=names, value=val, is_const=is_const, lineno=tok.line
+                        )
+                    ]
 
-                # C++ `const int x = 1;`
+                # C++ `const int x = 1, y = 2;`
                 if self.language == "cpp" and kw == "const":
                     t = self._parse_type()
-                    name = self._expect("IDENT").value
-                    val = self._parse_expr() if self._match("OP", "=") else None
+                    decls: list[Stmt] = []
+                    while True:
+                        name = self._expect("IDENT").value
+                        val = self._parse_expr() if self._match("OP", "=") else None
+                        decls.append(VarDecl(name=name, value=val, type_hint=t, is_const=True, lineno=tok.line))
+                        if not self._match("PUNC", ","):
+                            break
                     self._consume_semicolon_or_newline()
-                    return VarDecl(name=name, value=val, type_hint=t, is_const=True, lineno=tok.line)
+                    return decls
 
-                name = self._expect("IDENT").value
-                type_hint: IRType | None = None
-                if self._match("OP", ":"):
-                    type_hint = self._parse_type()
-                elif self.language == "go" and self._peek().value != "=" and not self._at_stmt_end():
-                    type_hint = self._parse_type()
-                val = self._parse_expr() if self._match("OP", "=") else None
+                decls = []
+                while True:
+                    name = self._expect("IDENT").value
+                    type_hint: IRType | None = None
+                    if self._match("OP", ":"):
+                        type_hint = self._parse_type()
+                    elif self.language == "go" and self._peek().value not in ("=", ",") and not self._at_stmt_end():
+                        type_hint = self._parse_type()
+                    val = self._parse_expr() if self._match("OP", "=") else None
+                    decls.append(
+                        VarDecl(
+                            name=name,
+                            value=val,
+                            type_hint=type_hint,
+                            is_const=is_const,
+                            lineno=tok.line,
+                        )
+                    )
+                    if not self._match("PUNC", ","):
+                        break
                 self._consume_semicolon_or_newline()
-                return VarDecl(
-                    name=name,
-                    value=val,
-                    type_hint=type_hint,
-                    is_const=is_const,
-                    lineno=tok.line,
-                )
+                return decls
 
-            # Typed declarations in Java, C#, C++: [modifiers] Type name [= expr];
+            # Typed declarations in Java, C#, C++: [modifiers] Type name [= expr], name2 [= expr];
             if self.language in ("java", "csharp", "cpp"):
                 is_const = False
                 while self._peek().kind == "IDENT" and self._peek().value in _MODIFIERS:
@@ -1513,16 +1619,32 @@ class BraceParser:
                 t = self._try_parse_type()
                 if t is not None and self._peek().kind == "IDENT":
                     name = self._advance().value
-                    if self._peek().value == "=" or self._peek().value == ";":
+                    if self._peek().value in ("=", ";", ","):
+                        hint = None if t == UNKNOWN_TYPE else t
                         val = self._parse_expr() if self._match("OP", "=") else None
+                        decls = [
+                            VarDecl(
+                                name=name,
+                                value=val,
+                                type_hint=hint,
+                                is_const=is_const,
+                                lineno=tok.line,
+                            )
+                        ]
+                        while self._match("PUNC", ","):
+                            extra_name = self._expect("IDENT").value
+                            extra_val = self._parse_expr() if self._match("OP", "=") else None
+                            decls.append(
+                                VarDecl(
+                                    name=extra_name,
+                                    value=extra_val,
+                                    type_hint=hint,
+                                    is_const=is_const,
+                                    lineno=tok.line,
+                                )
+                            )
                         self._consume_semicolon_or_newline()
-                        return VarDecl(
-                            name=name,
-                            value=val,
-                            type_hint=None if t == UNKNOWN_TYPE else t,
-                            is_const=is_const,
-                            lineno=tok.line,
-                        )
+                        return decls
             self._restore(saved)
             return None
         except ConversionError:

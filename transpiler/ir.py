@@ -293,6 +293,11 @@ class Print(Stmt):
 
 
 @dataclass
+class ReadInput(Stmt):
+    targets: list[Expr] = field(default_factory=list)
+
+
+@dataclass
 class Return(Stmt):
     value: Expr | None = None
 

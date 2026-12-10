@@ -761,6 +761,49 @@ print(str(123) + "!")
                     self.assertEqual(got[12:15], ["1", "1", "1"])
                     self.assertEqual(got[15:], ["50", "123!"])
 
+    def test_cpp_collatz_multi_decl_chained_assign_cin_and_int_div(self):
+        cpp_code = r"""#include <iostream>
+using namespace std;
+int main(){
+    long long n,dem,max;
+    dem=max=0;
+    cin >> n;
+    if (n==1) max=1;
+    else{
+    while (n>1){
+        if(n%2==0){
+            if (max<n) max=n;
+            n/=2;
+        }
+        else {
+            if (max<n) max=n;
+            n=3*n+1;
+        }
+        dem++;
+    }
+    }
+    cout << "Steps: "<< dem<<"\n"<<"Peak: "<<max;
+    return 0;
+}
+"""
+        for tgt in PORTABLE_TARGETS:
+            with self.subTest(target=tgt):
+                out = convert_between_languages(cpp_code, "cpp", tgt)
+                self.assertTrue(out.strip())
+
+        py_code = convert_between_languages(cpp_code, "cpp", "python")
+        for inp, expected in [("6", ["Steps: 8", "Peak: 16"]), ("1", ["Steps: 0", "Peak: 1"])]:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                exec(py_code, {"input": lambda _i=inp: _i})
+            self.assertEqual(buf.getvalue().strip().splitlines(), expected)
+
+        if shutil.which("node"):
+            js_code = convert_between_languages(cpp_code, "cpp", "js")
+            for inp, expected in [("6", ["Steps: 8", "Peak: 16"]), ("1", ["Steps: 0", "Peak: 1"])]:
+                runner = f"function prompt() {{ return {inp!r}; }}\n" + js_code
+                self.assertEqual(_run_node(runner).strip().splitlines(), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

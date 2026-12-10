@@ -59,6 +59,7 @@ from transpiler.ir import (
     Pass,
     Print,
     Program,
+    ReadInput,
     RegexLit,
     Return,
     SetLit,
@@ -186,7 +187,7 @@ class CodeGenerator:
 
     def _gen_java_program(self) -> str:
         imports: list[str] = []
-        if self.analysis.uses_list or self.analysis.uses_map or self.analysis.uses_sort:
+        if self.analysis.uses_list or self.analysis.uses_map or self.analysis.uses_sort or self.analysis.uses_input:
             imports.append("import java.util.*;")
 
         out: list[str] = list(imports)
@@ -200,6 +201,8 @@ class CodeGenerator:
         for fn in self.program.functions:
             main_lines.append(self._render_function(fn))
         main_lines.append("    public static void main(String[] args) {")
+        if self.analysis.uses_input:
+            main_lines.append("        Scanner _sc = new Scanner(System.in);")
         self.indent = 2
         self.scopes = [set()]
         main_lines.extend(self._render_stmts(self.program.statements))
@@ -1016,6 +1019,9 @@ class CodeGenerator:
         if isinstance(stmt, Print):
             return [f"{ind}{self._render_print(stmt)}"]
 
+        if isinstance(stmt, ReadInput):
+            return self._render_read_input(stmt)
+
         if isinstance(stmt, Return):
             if stmt.value is None:
                 semi = "" if self.target in ("python", "go", "kotlin") else ";"
@@ -1304,6 +1310,12 @@ class CodeGenerator:
         if stmt.op == "+" and self._expr_type(stmt.target) == STRING_TYPE and self.target == "rust":
             return [f"{ind}{lhs}.push_str(&({rhs}));"]
         if stmt.op == "//":
+            if self.target == "python":
+                return [f"{ind}{lhs} //= {rhs}"]
+            if self.target in ("java", "csharp", "cpp", "rust"):
+                return [f"{ind}{lhs} /= {rhs};"]
+            if self.target in ("go", "kotlin"):
+                return [f"{ind}{lhs} /= {rhs}"]
             return self._render_assign(
                 Assign(stmt.target, BinOp(stmt.target, "//", stmt.value, lineno=stmt.lineno), lineno=stmt.lineno)
             )
@@ -1353,6 +1365,73 @@ class CodeGenerator:
             joined = " ".join(f"${{{r}}}" for r in rendered)
             return f'println("{joined}")'
         return ""
+
+    def _render_read_input(self, stmt: ReadInput) -> list[str]:
+        ind = self._ind()
+        if not stmt.targets:
+            return []
+        if self.target == "cpp":
+            chain = " >> ".join(self._render_expr(t) for t in stmt.targets)
+            return [f"{ind}std::cin >> {chain};"]
+        if self.target == "go":
+            args = ", ".join(f"&{self._render_expr(t)}" for t in stmt.targets)
+            return [f"{ind}fmt.Scan({args})"]
+
+        lines: list[str] = []
+        for t in stmt.targets:
+            t_s = self._render_expr(t)
+            tt = self._expr_type(t)
+            if self.target == "python":
+                if tt == INT_TYPE:
+                    lines.append(f"{ind}{t_s} = int(input())")
+                elif tt == FLOAT_TYPE:
+                    lines.append(f"{ind}{t_s} = float(input())")
+                else:
+                    lines.append(f"{ind}{t_s} = input()")
+            elif self.target in ("js", "ts"):
+                if tt in (INT_TYPE, FLOAT_TYPE):
+                    lines.append(f"{ind}{t_s} = Number(prompt());")
+                else:
+                    lines.append(f"{ind}{t_s} = prompt();")
+            elif self.target == "java":
+                if tt == INT_TYPE:
+                    lines.append(f"{ind}{t_s} = _sc.nextInt();")
+                elif tt == FLOAT_TYPE:
+                    lines.append(f"{ind}{t_s} = _sc.nextDouble();")
+                else:
+                    lines.append(f"{ind}{t_s} = _sc.next();")
+            elif self.target == "csharp":
+                if tt == INT_TYPE:
+                    lines.append(f"{ind}{t_s} = int.Parse(Console.ReadLine());")
+                elif tt == FLOAT_TYPE:
+                    lines.append(f"{ind}{t_s} = double.Parse(Console.ReadLine());")
+                else:
+                    lines.append(f"{ind}{t_s} = Console.ReadLine();")
+            elif self.target == "rust":
+                tmp = self._next_tmp("_in")
+                lines.append(f"{ind}let mut {tmp} = String::new();")
+                lines.append(f"{ind}std::io::stdin().read_line(&mut {tmp}).unwrap();")
+                if tt == INT_TYPE:
+                    lines.append(f"{ind}{t_s} = {tmp}.trim().parse::<i64>().unwrap();")
+                elif tt == FLOAT_TYPE:
+                    lines.append(f"{ind}{t_s} = {tmp}.trim().parse::<f64>().unwrap();")
+                else:
+                    lines.append(f"{ind}{t_s} = {tmp}.trim().to_string();")
+            elif self.target == "php":
+                if tt == INT_TYPE:
+                    lines.append(f"{ind}{t_s} = intval(trim(fgets(STDIN)));")
+                elif tt == FLOAT_TYPE:
+                    lines.append(f"{ind}{t_s} = floatval(trim(fgets(STDIN)));")
+                else:
+                    lines.append(f"{ind}{t_s} = trim(fgets(STDIN));")
+            elif self.target == "kotlin":
+                if tt == INT_TYPE:
+                    lines.append(f"{ind}{t_s} = readLine()!!.trim().toInt()")
+                elif tt == FLOAT_TYPE:
+                    lines.append(f"{ind}{t_s} = readLine()!!.trim().toDouble()")
+                else:
+                    lines.append(f"{ind}{t_s} = readLine()!!")
+        return lines
 
     def _render_if(self, stmt: If) -> list[str]:
         ind = self._ind()

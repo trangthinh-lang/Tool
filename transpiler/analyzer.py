@@ -55,6 +55,7 @@ from transpiler.ir import (
     Pass,
     Print,
     Program,
+    ReadInput,
     RegexLit,
     Return,
     SetLit,
@@ -140,6 +141,8 @@ _KNOWN_RUNTIME_GLOBALS = frozenset(
         "enumerate",
         "zip",
         "reversed",
+        "input",
+        "prompt",
     }
 )
 
@@ -164,6 +167,7 @@ class AnalysisResult:
     uses_strconv: bool = False
     uses_sort: bool = False
     uses_print: bool = False
+    uses_input: bool = False
     uses_exceptions: bool = False
 
 
@@ -579,6 +583,14 @@ class Analyzer:
             self.result.uses_print = True
             for a in stmt.args:
                 self._infer_expr(a, scopes, current_class, strict)
+            return changed
+
+        if isinstance(stmt, ReadInput):
+            self.result.uses_input = True
+            for t_expr in stmt.targets:
+                if isinstance(t_expr, Var) and self._lookup(t_expr.name, scopes) is None:
+                    scopes[-1][t_expr.name] = STRING_TYPE
+                self._infer_expr(t_expr, scopes, current_class, strict)
             return changed
 
         if isinstance(stmt, Return):
@@ -1139,6 +1151,11 @@ class Analyzer:
             elif isinstance(stmt, AugAssign):
                 visit_expr(stmt.target)
                 visit_expr(stmt.value)
+                if stmt.op == "/":
+                    lt = self.result.expr_types.get(id(stmt.target))
+                    rt = self.result.expr_types.get(id(stmt.value))
+                    if lt == INT_TYPE and rt == INT_TYPE:
+                        stmt.op = "//"
             elif isinstance(stmt, Print):
                 for a in stmt.args:
                     visit_expr(a)
