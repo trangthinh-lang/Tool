@@ -153,7 +153,6 @@ _MODIFIERS = frozenset(
 _METHOD_NORMALIZATION = {
     "push": "push",
     "push_back": "push",
-    "add": "push",
     "Add": "push",
     "append": "push",
     "pop": "pop",
@@ -337,6 +336,21 @@ class BraceParser:
                 fn = self._parse_function()
                 if fn.name == "main" and not fn.params:
                     self._unwrap_main_body(fn.body)
+                elif (
+                    self.language == "go"
+                    and fn.name.startswith("New")
+                    and fn.name[3:] in self.classes
+                ):
+                    cls = self.classes[fn.name[3:]]
+                    ctor_body = [
+                        s
+                        for s in fn.body
+                        if not (
+                            (isinstance(s, VarDecl) and s.name == "self" and isinstance(s.value, NewObj))
+                            or (isinstance(s, Return) and isinstance(s.value, Var) and s.value.name == "self")
+                        )
+                    ]
+                    cls.constructor = FuncDef("__init__", fn.params, VOID_TYPE, ctor_body, lineno=fn.lineno)
                 else:
                     self.functions.append(fn)
                 continue
@@ -724,7 +738,30 @@ class BraceParser:
                 fn = self._parse_function(class_name=class_name)
                 if fn.name == "new":
                     fn.name = "__init__"
-                    # Convert `return Self { x: x, y: y }` into `self.x = x; self.y = y`
+                    fn.return_type = VOID_TYPE
+                    # Pattern A: `fn new(...) { Self { x: start } }`
+                    if fn.body and isinstance(fn.body[-1], Return) and isinstance(fn.body[-1].value, NewObj):
+                        new_obj = fn.body.pop().value
+                        assert isinstance(new_obj, NewObj)
+                        for fld, arg_val in zip(cls.fields, new_obj.args):
+                            fn.body.append(
+                                Assign(
+                                    target=Attr(Var("self", lineno=fn.lineno), fld.name, lineno=fn.lineno),
+                                    value=arg_val,
+                                    lineno=fn.lineno,
+                                )
+                            )
+                    else:
+                        # Pattern B: `let mut this = Self { ... }; this.x = start; this`
+                        fn.body = [
+                            s
+                            for s in fn.body
+                            if not (
+                                (isinstance(s, VarDecl) and s.name in ("this", "self") and isinstance(s.value, NewObj))
+                                or (isinstance(s, Return) and isinstance(s.value, Var) and s.value.name in ("this", "self"))
+                                or (isinstance(s, ExprStmt) and isinstance(s.expr, Var) and s.expr.name in ("this", "self"))
+                            )
+                        ]
                     cls.constructor = fn
                 else:
                     cls.methods.append(fn)
@@ -1263,6 +1300,23 @@ class BraceParser:
         if print_stmt is not None:
             return [print_stmt]
 
+        # Java map.put(k, v) / list.set(i, v) & Rust map.insert(k, v) -> Index assignment
+        if (
+            isinstance(expr, MethodCall)
+            and len(expr.args) == 2
+            and (
+                (self.language == "java" and expr.method in ("put", "set"))
+                or (self.language == "rust" and expr.method == "insert")
+            )
+        ):
+            return [
+                Assign(
+                    target=Index(target=expr.target, index=expr.args[0], lineno=tok.line),
+                    value=expr.args[1],
+                    lineno=tok.line,
+                )
+            ]
+
         return [ExprStmt(expr=expr, lineno=tok.line)]
 
     def _maybe_print_expr(self, expr: Expr, lineno: int) -> Print | None:
@@ -1522,8 +1576,11 @@ class BraceParser:
         while self._peek().kind != "EOF" and self._peek().value != "}":
             if self._match("IDENT", "case"):
                 val = self._parse_expr()
-                self._expect("OP", ":")
                 pending_vals.append(val)
+                # Go multi-value case: `case 1, 2:`
+                while self._match("PUNC", ","):
+                    pending_vals.append(self._parse_expr())
+                self._expect("OP", ":")
                 # Fallthrough grouping: `case 404: case 410: ...`
                 if self._peek().value == "case":
                     continue
@@ -1562,9 +1619,9 @@ class BraceParser:
                 arm_body = self._parse_arm_body(as_return=as_return)
                 default = arm_body
             else:
-                vals = [self._parse_expr()]
+                vals = [self._parse_bitxor()]
                 while self._match("OP", "|"):
-                    vals.append(self._parse_expr())
+                    vals.append(self._parse_bitxor())
                 self._expect("OP", "=>")
                 arm_body = self._parse_arm_body(as_return=as_return)
                 cases.append((vals, arm_body))
@@ -2128,10 +2185,11 @@ class BraceParser:
         if tok.kind == "OP" and tok.value == "...":
             self._advance()
             return Spread(expr=self._parse_unary(**kw), lineno=tok.line)
-        # Rust borrow `&x` / `&mut x` / deref `*x`
-        if self.language == "rust" and tok.kind == "OP" and tok.value in ("&", "*"):
+        # Rust / Go / C++ address-of `&x` / `&mut x` / deref `*x`
+        if self.language in ("rust", "go", "cpp") and tok.kind == "OP" and tok.value in ("&", "*"):
             self._advance()
-            self._match("IDENT", "mut")
+            if self.language == "rust":
+                self._match("IDENT", "mut")
             return self._parse_unary(**kw)
         # C-style cast `(double) x` or `(int) x`
         if self.language in ("java", "csharp", "cpp") and tok.value == "(":
@@ -2179,10 +2237,10 @@ class BraceParser:
                 self._expect("PUNC", "]")
                 expr = Index(target=expr, index=idx, lineno=raw_tok.line)
                 continue
-            # Member access / method call: `.`, `?.`, `->` (PHP), `::` (C++/Rust) — allowed across newlines!
+            # Member access / method call: `.`, `?.`, `->` (PHP/C++), `::` (C++/Rust) — allowed across newlines!
             if tok.kind == "OP" and (
                 tok.value in (".", "?.")
-                or (self.language == "php" and tok.value == "->")
+                or (self.language in ("php", "cpp") and tok.value == "->")
                 or (self.language in ("cpp", "rust") and tok.value == "::")
             ):
                 if self.language == "php" and tok.value == ".":
@@ -2272,6 +2330,9 @@ class BraceParser:
                     return Call("int", args, lineno=lineno)
                 if name == "string":
                     return Call("str", args, lineno=lineno)
+            # Go NewClassName(...) constructor call
+            if self.language == "go" and name.startswith("New") and name[3:] in self.classes:
+                return NewObj(class_name=name[3:], args=args, lineno=lineno)
             # Kotlin / C++ / Rust constructor call
             if name in self.classes:
                 return NewObj(class_name=name, args=args, lineno=lineno)
@@ -2306,9 +2367,30 @@ class BraceParser:
             if member in ("abs", "min", "max", "floor", "ceil", "sqrt", "pow", "round"):
                 return Call(member, args, lineno=lineno)
 
-        # Rust ClassName::new(...)
-        if isinstance(target, Var) and sep == "::" and member == "new" and target.name in self.classes:
-            return NewObj(class_name=target.name, args=args, lineno=lineno)
+        # Rust ClassName::new(...) / HashMap::new() / HashMap::from([...]) / Vec::new()
+        if isinstance(target, Var) and sep == "::":
+            if target.name == "HashMap" and member == "new" and not args:
+                return MapLit(entries=[], lineno=lineno)
+            if target.name == "HashMap" and member == "from" and len(args) == 1 and isinstance(args[0], ListLit):
+                entries: list[tuple[Expr, Expr]] = []
+                for item in args[0].elements:
+                    if isinstance(item, ListLit) and len(item.elements) == 2:
+                        entries.append((item.elements[0], item.elements[1]))
+                return MapLit(entries=entries, lineno=lineno)
+            if target.name == "Vec" and member == "new" and not args:
+                return ListLit(elements=[], lineno=lineno)
+            if member == "new" and target.name in self.classes:
+                return NewObj(class_name=target.name, args=args, lineno=lineno)
+
+        # Java Arrays.asList / List.of / Map.of / Collections.sort|reverse
+        if self.language == "java" and isinstance(target, Var):
+            if target.name in ("Arrays", "List") and member in ("asList", "of"):
+                return ListLit(elements=args, lineno=lineno)
+            if target.name == "Map" and member == "of" and len(args) % 2 == 0:
+                entries = [(args[i], args[i + 1]) for i in range(0, len(args), 2)]
+                return MapLit(entries=entries, lineno=lineno)
+            if target.name == "Collections" and member in ("sort", "reverse") and len(args) == 1:
+                return MethodCall(args[0], member, [], lineno=lineno)
 
         # Math.* / math.* (JS/TS/Java/C#/Go)
         if isinstance(target, Var) and target.name in ("Math", "math"):
@@ -2362,7 +2444,7 @@ class BraceParser:
             if isinstance(target, Literal) and isinstance(target.value, str):
                 return target
             return Call("str", [target], lineno=lineno)
-        if member == "clone" and not args and self.language == "rust":
+        if member in ("clone", "cloned", "iter") and not args and self.language == "rust":
             return target
         if member in ("toInt", "toLong") and not args:
             return Call("int", [target], lineno=lineno)
@@ -2411,10 +2493,20 @@ class BraceParser:
             if lam is not None:
                 return lam
 
-        # Parenthesized expression
+        # Parenthesized expression (or Rust tuple `(a, b)`)
         if tok.kind == "PUNC" and tok.value == "(":
             self._advance()
             expr = self._parse_expr()
+            if self.language == "rust" and self._match("PUNC", ","):
+                elts = [expr]
+                if self._peek().value != ")":
+                    elts.append(self._parse_expr())
+                    while self._match("PUNC", ","):
+                        if self._peek().value == ")":
+                            break
+                        elts.append(self._parse_expr())
+                self._expect("PUNC", ")")
+                return ListLit(elements=elts, lineno=tok.line)
             self._expect("PUNC", ")")
             return expr
 
@@ -2514,24 +2606,59 @@ class BraceParser:
             if tok.value == "new":
                 return self._parse_new_expr()
 
-            # C++ `std::vector<int>{1, 2, 3}`
-            if self.language == "cpp" and tok.value == "std" and self._peek(1).value == "::" and self._peek(2).value == "vector":
+            # C++ `std::vector<int>{1, 2, 3}` / `std::unordered_map<K, V>{{k, v}}`
+            if self.language == "cpp" and tok.value == "std" and self._peek(1).value == "::" and self._peek(2).value in ("vector", "unordered_map", "map"):
                 saved = self._save()
-                self._parse_type()
+                t = self._parse_type()
                 if self._peek().value == "{":
+                    if isinstance(t, MapType):
+                        return self._parse_map_literal(tok.line)
                     return self._parse_brace_list(tok.line)
                 self._restore(saved)
 
-            # Go struct literal `Point{x: 1, y: 2}` or `Point{1, 2}`
-            if self.language == "go" and tok.value in self.classes and not kw.get("stop_at_brace") and self._peek(1).value == "{":
-                cls_name = self._advance().value
+            # Kotlin `mapOf("a" to 1, ...)` / `mutableMapOf("a" to 1, ...)`
+            if self.language == "kotlin" and tok.value in ("mapOf", "mutableMapOf"):
+                self._advance()
+                # Skip optional type params `<String, Int>`
+                if self._match("OP", "<"):
+                    self._parse_type()
+                    while self._match("PUNC", ","):
+                        self._parse_type()
+                    self._expect_gt_for_generic()
+                self._expect("PUNC", "(")
+                entries: list[tuple[Expr, Expr]] = []
+                while self._peek().kind != "EOF" and self._peek().value != ")":
+                    k = self._parse_expr()
+                    self._expect("IDENT", "to")
+                    v = self._parse_expr()
+                    entries.append((k, v))
+                    if not self._match("PUNC", ","):
+                        break
+                self._expect("PUNC", ")")
+                return MapLit(entries=entries, lineno=tok.line)
+
+            # Go / Rust struct literal `Point{x: 1, y: 2}` / `Self { x: 1 }`
+            if (
+                self.language in ("go", "rust")
+                and (tok.value in self.classes or (self.language == "rust" and tok.value == "Self" and self._in_class))
+                and not kw.get("stop_at_brace")
+                and self._peek(1).value == "{"
+            ):
+                raw_cls = self._advance().value
+                cls_name = self._in_class if raw_cls == "Self" and self._in_class else raw_cls
                 self._expect("PUNC", "{")
                 args: list[Expr] = []
                 while self._peek().kind != "EOF" and self._peek().value != "}":
                     if self._peek().kind == "IDENT" and self._peek(1).value == ":":
                         self._advance()
                         self._advance()
-                    args.append(self._parse_expr())
+                        args.append(self._parse_expr())
+                    elif self._peek().kind == "IDENT" and self._peek(1).value in (",", "}"):
+                        # Rust shorthand `Self { value }`
+                        v_tok = self._advance()
+                        args.append(Var(v_tok.value, lineno=v_tok.line))
+                    else:
+                        args.append(self._parse_expr())
                     self._match("PUNC", ",")
                 self._expect("PUNC", "}")
                 return NewObj(class_name=cls_name, args=args, lineno=tok.line)
@@ -2600,6 +2727,17 @@ class BraceParser:
         entries: list[tuple[Expr, Expr]] = []
         while self._peek().kind != "EOF" and self._peek().value != "}":
             tok = self._peek()
+            # C# / C++ brace-pair entry: `{ key, val }`
+            if tok.kind == "PUNC" and tok.value == "{":
+                self._advance()
+                key = self._parse_expr()
+                self._expect("PUNC", ",")
+                val = self._parse_expr()
+                self._expect("PUNC", "}")
+                entries.append((key, val))
+                if not self._match("PUNC", ","):
+                    break
+                continue
             # Spread entry: `{ ...obj }`
             if tok.kind == "OP" and tok.value == "...":
                 self._advance()
@@ -2616,7 +2754,7 @@ class BraceParser:
                     break
                 continue
             if tok.kind == "IDENT" and self._peek(1).value == ":":
-                key: Expr = Literal(self._advance().value, lineno=tok.line)
+                key = Literal(self._advance().value, lineno=tok.line)
             else:
                 key = self._parse_expr()
             self._expect("OP", ":")
@@ -2643,7 +2781,9 @@ class BraceParser:
             return ListLit([], lineno=tok.line)
         if isinstance(t, MapType):
             if self._peek().value == "(":
-                self._parse_call_args()
+                args = self._parse_call_args()
+                if len(args) == 1 and isinstance(args[0], MapLit):
+                    return args[0]
             if self._peek().value == "{":
                 return self._parse_map_literal(tok.line)
             return MapLit([], lineno=tok.line)

@@ -576,6 +576,191 @@ echo $user['name'];
 """
         self.assertEqual(_run_python(convert_between_languages(php_map, "php", "python")).strip(), "Alice")
 
+    def test_ten_hop_round_trip_across_all_ten_languages(self):
+        chain_start = """
+class Counter:
+    def __init__(self, start: int):
+        self.value = start
+
+    def add(self, delta: int) -> int:
+        self.value += delta
+        return self.value
+
+def fib(n: int) -> int:
+    if n <= 1:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+nums = [1, 2, 3, 4, 5]
+nums.append(6)
+total = 0
+for x in nums:
+    total += fib(x)
+print(total)
+
+c = Counter(10)
+c.add(5)
+print(c.add(7))
+
+scores = {"alice": 90}
+scores["carol"] = 88
+print(scores["carol"])
+"""
+        expected = _run_python(chain_start).strip().splitlines()
+        self.assertEqual(expected, ["20", "22", "88"])
+        chain = [
+            "python", "js", "ts", "java", "csharp",
+            "go", "cpp", "rust", "php", "kotlin", "python",
+        ]
+        code = chain_start
+        for i in range(len(chain) - 1):
+            src_lang, dst_lang = chain[i], chain[i + 1]
+            with self.subTest(hop=f"{src_lang}->{dst_lang}"):
+                code = convert_portable(code, src_lang, dst_lang)
+                self.assertTrue(code.strip())
+        self.assertEqual(_run_python(code).strip().splitlines(), expected)
+
+    def test_full_10x10_complex_matrix_with_real_execution(self):
+        sources = {
+            "python": (
+                "class Counter:\n"
+                "    def __init__(self, start: int):\n"
+                "        self.value = start\n"
+                "    def add(self, delta: int) -> int:\n"
+                "        self.value += delta\n"
+                "        return self.value\n"
+                "def classify(n: int) -> str:\n"
+                "    match n:\n"
+                "        case 0: return 'zero'\n"
+                "        case 1 | 2: return 'small'\n"
+                "        case _: return 'big'\n"
+                "c = Counter(10)\n"
+                "c.add(5)\n"
+                "print(c.add(7))\n"
+                "print(classify(2))\n"
+            ),
+            "js": (
+                "class Counter { constructor(start) { this.value = start; } add(delta) { this.value += delta; return this.value; } }\n"
+                "function classify(n) { switch (n) { case 0: return 'zero'; case 1: case 2: return 'small'; default: return 'big'; } }\n"
+                "const c = new Counter(10); c.add(5); console.log(c.add(7)); console.log(classify(2));\n"
+            ),
+            "ts": (
+                "class Counter { value: number; constructor(start: number) { this.value = start; } add(delta: number): number { this.value += delta; return this.value; } }\n"
+                "function classify(n: number): string { switch (n) { case 0: return 'zero'; case 1: case 2: return 'small'; default: return 'big'; } }\n"
+                "const c = new Counter(10); c.add(5); console.log(c.add(7)); console.log(classify(2));\n"
+            ),
+            "java": (
+                "class Counter { public int value; public Counter(int start) { this.value = start; } public int add(int delta) { this.value += delta; return this.value; } }\n"
+                "class Main {\n"
+                "    static String classify(int n) { switch (n) { case 0: return \"zero\"; case 1: case 2: return \"small\"; default: return \"big\"; } }\n"
+                "    public static void main(String[] args) { Counter c = new Counter(10); c.add(5); System.out.println(c.add(7)); System.out.println(classify(2)); }\n"
+                "}\n"
+            ),
+            "csharp": (
+                "using System;\n"
+                "class Counter { public int value; public Counter(int start) { this.value = start; } public int add(int delta) { this.value += delta; return this.value; } }\n"
+                "class Program {\n"
+                "    static string classify(int n) { switch (n) { case 0: return \"zero\"; case 1: case 2: return \"small\"; default: return \"big\"; } }\n"
+                "    static void Main() { var c = new Counter(10); c.add(5); Console.WriteLine(c.add(7)); Console.WriteLine(classify(2)); }\n"
+                "}\n"
+            ),
+            "go": (
+                "package main\nimport \"fmt\"\n"
+                "type Counter struct { value int }\n"
+                "func (self *Counter) add(delta int) int { self.value += delta; return self.value }\n"
+                "func classify(n int) string { switch n { case 0: return \"zero\"; case 1, 2: return \"small\"; default: return \"big\" } }\n"
+                "func main() { c := Counter{value: 10}; c.add(5); fmt.Println(c.add(7)); fmt.Println(classify(2)) }\n"
+            ),
+            "cpp": (
+                "#include <iostream>\n#include <string>\n"
+                "class Counter { public: int value; Counter(int start) { this->value = start; } int add(int delta) { this->value += delta; return this->value; } };\n"
+                "std::string classify(int n) { switch (n) { case 0: return std::string(\"zero\"); case 1: case 2: return std::string(\"small\"); default: return std::string(\"big\"); } }\n"
+                "int main() { Counter c = Counter(10); c.add(5); std::cout << c.add(7) << std::endl; std::cout << classify(2) << std::endl; return 0; }\n"
+            ),
+            "rust": (
+                "struct Counter { value: i64 }\n"
+                "impl Counter { fn new(start: i64) -> Self { Self { value: start } } fn add(&mut self, delta: i64) -> i64 { self.value += delta; return self.value; } }\n"
+                "fn classify(n: i64) -> String { match n { 0 => \"zero\".to_string(), 1 | 2 => \"small\".to_string(), _ => \"big\".to_string() } }\n"
+                "fn main() { let mut c = Counter::new(10); c.add(5); println!(\"{}\", c.add(7)); println!(\"{}\", classify(2)); }\n"
+            ),
+            "php": (
+                "<?php\nclass Counter { public $value; public function __construct($start) { $this->value = $start; } public function add($delta) { $this->value += $delta; return $this->value; } }\n"
+                "function classify($n) { switch ($n) { case 0: return 'zero'; case 1: case 2: return 'small'; default: return 'big'; } }\n"
+                "$c = new Counter(10); $c->add(5); echo $c->add(7); echo classify(2);\n"
+            ),
+            "kotlin": (
+                "class Counter(var value: Int) { fun add(delta: Int): Int { this.value += delta; return this.value } }\n"
+                "fun classify(n: Int): String { when (n) { 0 -> return \"zero\"; 1, 2 -> return \"small\"; else -> return \"big\" } }\n"
+                "fun main() { var c = Counter(10); c.add(5); println(c.add(7)); println(classify(2)) }\n"
+            ),
+        }
+        expected = ["22", "small"]
+        for src_lang, code in sources.items():
+            for tgt in PORTABLE_TARGETS:
+                with self.subTest(source=src_lang, target=tgt):
+                    out = convert_portable(code, src_lang, tgt)
+                    self.assertTrue(out.strip())
+                    if tgt == "python":
+                        self.assertEqual(_run_python(out).strip().splitlines(), expected)
+                    elif tgt == "js" and shutil.which("node"):
+                        self.assertEqual(_run_node(out).strip().splitlines(), expected)
+                    elif tgt == "cpp" and shutil.which("g++"):
+                        self.assertEqual(_run_cpp(out).strip().splitlines(), expected)
+
+    def test_math_bitwise_negative_range_hoisting_and_string_helpers(self):
+        mega_py = """
+import math
+
+a = 7 / 2
+b = 7 // 2
+c = 2 ** 5
+d = (6 & 3) | (1 << 3)
+rev_sum = 0
+for i in range(5, 0, -1):
+    rev_sum += i
+if rev_sum > 10:
+    verdict = "high"
+else:
+    verdict = "low"
+s = "  VietOps  ".strip().lower()
+print(a)
+print(b)
+print(int(c))
+print(d)
+print(rev_sum)
+print(verdict)
+print(min(9, 4))
+print(max(9, 4))
+print(int(math.floor(3.9)))
+print(int(math.ceil(3.1)))
+print(int(math.sqrt(25)))
+print(s)
+print(s.startswith("viet"))
+print(s.endswith("ops"))
+print("ops" in s)
+print(int("42") + 8)
+print(str(123) + "!")
+"""
+        py_expected = _run_python(mega_py).strip().splitlines()
+        self.assertEqual(
+            py_expected,
+            ["3.5", "3", "32", "10", "15", "high", "4", "9", "3", "4", "5", "vietops", "True", "True", "True", "50", "123!"],
+        )
+        for tgt in PORTABLE_TARGETS:
+            with self.subTest(target=tgt):
+                out = convert_portable(mega_py, "python", tgt)
+                self.assertTrue(out.strip())
+                if tgt == "js" and shutil.which("node"):
+                    got = _run_node(out).strip().splitlines()
+                    self.assertEqual(got[:12], py_expected[:12])
+                    self.assertEqual(got[12:15], ["true", "true", "true"])
+                    self.assertEqual(got[15:], ["50", "123!"])
+                elif tgt == "cpp" and shutil.which("g++"):
+                    got = _run_cpp(out).strip().splitlines()
+                    self.assertEqual(got[:12], py_expected[:12])
+                    self.assertEqual(got[12:15], ["1", "1", "1"])
+                    self.assertEqual(got[15:], ["50", "123!"])
+
 
 if __name__ == "__main__":
     unittest.main()

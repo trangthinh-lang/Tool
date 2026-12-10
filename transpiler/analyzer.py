@@ -601,10 +601,10 @@ class Analyzer:
 
         if isinstance(stmt, ExprStmt):
             self._infer_expr(stmt.expr, scopes, current_class, strict)
-            # Propagate push() element type into empty list variables
+            # Propagate push()/add() element type into empty list variables
             if (
                 isinstance(stmt.expr, MethodCall)
-                and stmt.expr.method == "push"
+                and stmt.expr.method in ("push", "add")
                 and stmt.expr.args
                 and isinstance(stmt.expr.target, Var)
             ):
@@ -1104,7 +1104,7 @@ class Analyzer:
             if m == "index_of":
                 self.result.uses_strings = True
                 return INT_TYPE
-            if m == "push":
+            if m == "push" or (m == "add" and isinstance(tt, ListType)):
                 self.result.uses_list = True
                 return VOID_TYPE
             if m == "pop":

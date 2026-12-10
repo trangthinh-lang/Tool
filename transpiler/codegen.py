@@ -90,6 +90,7 @@ class CodeGenerator:
         self._py_extra_imports: set[str] = set()
         self._py_hoisted_defs: list[str] = []
         self._current_class: str | None = None
+        self._current_return_type: IRType = UNKNOWN_TYPE
 
     def _next_tmp(self, prefix: str = "_tmp") -> str:
         self._tmp_counter += 1
@@ -731,6 +732,7 @@ class CodeGenerator:
                     lines.extend(line.replace("self.", "this.") for line in body_lines)
                     lines.append("        this")
                     lines.append("    }")
+                    self.indent = 1
                 elif cls.fields:
                     p_str = ", ".join(
                         f"{f.name}: {self._render_type(fmap.get(f.name, UNKNOWN_TYPE))}"
@@ -792,6 +794,8 @@ class CodeGenerator:
 
         ind = self._ind()
         saved_scopes = self.scopes
+        saved_ret = self._current_return_type
+        self._current_return_type = ret_type
         self.scopes = [{*(p.name for p in fn.params), "self"}]
 
         try:
@@ -939,6 +943,7 @@ class CodeGenerator:
                 return "\n".join([header, *body_lines, f"{ind}}}"])
         finally:
             self.scopes = saved_scopes
+            self._current_return_type = saved_ret
         return ""
 
     # ------------------------------------------------------------------
@@ -968,17 +973,23 @@ class CodeGenerator:
         ind = self._ind()
         z = self._default_zero_value(t)
         if self.target == "js":
+            if isinstance(t, (ListType, MapType)):
+                return f"{ind}let {name} = {z};"
             return f"{ind}let {name};"
         if self.target == "ts":
             return f"{ind}let {name}: {self._render_type(t)} = {z};"
         if self.target in ("java", "csharp", "cpp"):
             return f"{ind}{self._render_type(t)} {name} = {z};"
         if self.target == "go":
+            if isinstance(t, MapType):
+                return f"{ind}{name} := {z}"
             return f"{ind}var {name} {self._render_type(t)}"
         if self.target == "rust":
             return f"{ind}let mut {name}: {self._render_type(t)} = {z};"
         if self.target == "kotlin":
             return f"{ind}var {name}: {self._render_type(t)} = {z}"
+        if self.target == "php":
+            return f"{ind}${name} = {z};"
         return f"{ind}{name} = {z}"
 
     def _render_stmt(self, stmt: Stmt) -> list[str]:
@@ -1010,6 +1021,13 @@ class CodeGenerator:
                 semi = "" if self.target in ("python", "go", "kotlin") else ";"
                 return [f"{ind}return{semi}"]
             val = self._render_expr(stmt.value)
+            if (
+                self.target == "rust"
+                and (self._current_return_type == STRING_TYPE or self._expr_type(stmt.value) == STRING_TYPE)
+                and isinstance(stmt.value, Literal)
+                and isinstance(stmt.value.value, str)
+            ):
+                val = f"({val}).to_string()"
             semi = "" if self.target in ("python", "go", "kotlin") else ";"
             return [f"{ind}return {val}{semi}"]
 
@@ -1219,6 +1237,10 @@ class CodeGenerator:
             idx_s = self._render_expr(stmt.target.index)
             val_s = self._render_expr(stmt.value)
             if isinstance(tt, MapType):
+                if tt.key == STRING_TYPE and isinstance(stmt.target.index, Literal):
+                    idx_s = f"({idx_s}).to_string()"
+                if tt.value == STRING_TYPE and isinstance(stmt.value, Literal):
+                    val_s = f"({val_s}).to_string()"
                 return [f"{ind}{target_s}.insert({idx_s}, {val_s});"]
             return [f"{ind}{target_s}[({idx_s}) as usize] = {val_s};"]
 
@@ -1233,9 +1255,15 @@ class CodeGenerator:
         ind = self._ind()
         if self.target == "python":
             return f"{ind}{name} = {val}"
-        if self.target in ("js", "ts"):
+        if self.target == "js":
             decl = "let " if is_new else ""
             return f"{ind}{decl}{name} = {val};"
+        if self.target == "ts":
+            if is_new:
+                if isinstance(t, MapType) and t.key != UNKNOWN_TYPE and t.value != UNKNOWN_TYPE:
+                    return f"{ind}let {name}: {self._render_type(t)} = {val};"
+                return f"{ind}let {name} = {val};"
+            return f"{ind}{name} = {val};"
         if self.target == "php":
             return f"{ind}${name} = {val};"
         if self.target in ("java", "csharp"):
@@ -1253,7 +1281,14 @@ class CodeGenerator:
                 return f"{ind}auto {name} = {val};"
             return f"{ind}{name} = {val};"
         if self.target == "rust":
-            if t == STRING_TYPE and not val.endswith(".to_string()") and not val.startswith("format!") and not val.startswith("String::"):
+            already_string = (
+                val.endswith(".to_string()")
+                or val.endswith(".to_uppercase()")
+                or val.endswith(".to_lowercase()")
+                or val.startswith("format!")
+                or val.startswith("String::")
+            )
+            if t == STRING_TYPE and not already_string:
                 val = f"({val}).to_string()"
             return f"{ind}let mut {name} = {val};" if is_new else f"{ind}{name} = {val};"
         if self.target == "kotlin":
@@ -1780,6 +1815,25 @@ class CodeGenerator:
             self.indent -= 1
             lines.append(f"{ind}}}")
             return lines
+        # C++ switch only supports integral types; use if/else if for float/string/unknown
+        if self.target == "cpp" and self._expr_type(stmt.subject) != INT_TYPE:
+            elifs: list[tuple[Expr, list[Stmt]]] = []
+            first_cond: Expr | None = None
+            first_body: list[Stmt] = []
+            for vals, body in stmt.cases:
+                cmps = [Compare(stmt.subject, "==", v, lineno=stmt.lineno) for v in vals]
+                cond = cmps[0] if len(cmps) == 1 else BoolOp("or", cmps, lineno=stmt.lineno)
+                if first_cond is None:
+                    first_cond = cond
+                    first_body = body
+                else:
+                    elifs.append((cond, body))
+            if first_cond is not None:
+                return self._render_if(
+                    If(test=first_cond, body=first_body, elifs=elifs, orelse=stmt.default, lineno=stmt.lineno)
+                )
+            return self._render_stmts(stmt.default)
+
         # JS / TS / Java / C# / C++ / PHP
         lines = [f"{ind}switch ({subj}) {{"]
         self.indent += 1
@@ -2028,6 +2082,8 @@ class CodeGenerator:
                 return f"{target_s}.get({idx_s})"
             if self.target == "rust":
                 if isinstance(tt, MapType):
+                    if isinstance(expr.index, Literal) and isinstance(expr.index.value, str):
+                        return f"{target_s}[{idx_s}].clone()"
                     return f"{target_s}[&{idx_s}].clone()"
                 return f"{target_s}[({idx_s}) as usize].clone()"
             return f"{target_s}[{idx_s}]"
@@ -2708,8 +2764,11 @@ class CodeGenerator:
                 return f"{target_s}.GetValueOrDefault({k_s}, {d_s})"
             return f"{target_s}[{k_s}]"
 
+        # User-defined class methods must NEVER be rewritten as builtin collection/string helpers
+        is_user_class = isinstance(tt, ClassType) and tt.name in self.analysis.class_field_types
+
         # Normalized collection & string methods
-        if m == "push" and len(args) == 1:
+        if not is_user_class and (m == "push" or (m == "add" and isinstance(tt, ListType))) and len(args) == 1:
             a = args[0]
             if self.target == "python":
                 return f"{target_s}.append({a})"
