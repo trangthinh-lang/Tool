@@ -1,5 +1,5 @@
 """Vercel Python Function entrypoint."""
 
-from service.router import app
+from service.app import app
 
 __all__ = ["app"]

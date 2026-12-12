@@ -1,44 +1,30 @@
-"""Authenticated VietOps Embed Proxy session endpoint."""
+"""Authenticated VietOps Embed Proxy session router."""
 
-from typing import Any
-from urllib.parse import unquote
+from __future__ import annotations
 
-from service.http import send_json
-from service.security import verify_proxy_signature
+from service.context import RequestContext
+from service.router import Router
+from service.security import extract_proxy_user, verify_proxy_signature
+
+router = Router()
+
+_NO_STORE_HEADERS = ((b"cache-control", b"no-store"),)
 
 
-async def handle(
-    send: Any, headers: dict[str, str], language: str, request_id: str
-) -> None:
-    user_id = headers.get("x-vietops-user-id", "")
-    if not verify_proxy_signature(headers) or not user_id:
+@router.get("/session", alias="ui-session")
+async def get_session(ctx: RequestContext) -> None:
+    user = extract_proxy_user(ctx.headers)
+    if not verify_proxy_signature(ctx.headers) or user is None:
         message = (
             "Sign in to VietOps and open this tool through the VietOps portal."
-            if language == "en"
+            if ctx.language == "en"
             else "Hãy đăng nhập VietOps và mở công cụ từ cổng VietOps."
         )
-        await send_json(
-            send,
-            401,
-            {"status": "error", "summary": message},
-            language,
-            request_id,
-            extra_headers=((b"cache-control", b"no-store"),),
-        )
+        await ctx.send_error(401, message, extra_headers=_NO_STORE_HEADERS)
         return
-    await send_json(
-        send,
+
+    await ctx.send_json(
         200,
-        {
-            "status": "ok",
-            "user": {
-                "id": user_id,
-                "email": headers.get("x-vietops-user-email", ""),
-                "name": unquote(headers.get("x-vietops-user-name", "")),
-                "role": headers.get("x-vietops-user-role", ""),
-            },
-        },
-        language,
-        request_id,
-        extra_headers=((b"cache-control", b"no-store"),),
+        {"status": "ok", "user": user},
+        extra_headers=_NO_STORE_HEADERS,
     )

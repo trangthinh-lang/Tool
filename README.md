@@ -6,12 +6,18 @@ C#, Go, C++, Rust, PHP và Kotlin; Python còn có thêm các đích py2many. Gi
 
 ## Cấu trúc ứng dụng
 
-- `api/index.py` là entrypoint Python Function của Vercel.
-- `service/router.py` ánh xạ URL và HTTP method tới route handler.
-- `service/routes/` chứa route riêng cho health check, phiên đăng nhập,
-  chuyển đổi/định dạng mã và giao diện.
-- `service/http.py`, `service/security.py` và `service/config.py` dùng chung
-  response/request helpers, xác thực chữ ký và cấu hình.
+- `api/index.py` là entrypoint Python Function của Vercel (export `app` từ `service/app.py`).
+- `service/app.py` khởi tạo ứng dụng qua `create_app()` và mount các domain router.
+- `service/router.py` cung cấp lõi `Router` / `ASGIApplication` (hỗ trợ `prefix`, `middleware`, alias `?route=` của Vercel, tự động trả `404` và `405` kèm header `Allow`).
+- `service/context.py` cung cấp `RequestContext` đóng gói ASGI scope/headers/query và helper đọc JSON / trả response.
+- `service/routes/` tách router rõ ràng theo miền nghiệp vụ:
+  - `health.py`: `GET /health` (health check xác thực HMAC).
+  - `v1.py`: `POST /v1/execute` (API ngoài VietOps xác thực HMAC theo prefix `/v1`).
+  - `ui.py`: `GET /`, `GET /ui`, `GET /ui/` (trang giao diện CodeMirror).
+  - `session.py` & `conversion.py` (gộp vào `ui_api_router` với prefix `/ui/api`): `GET /ui/api/session`, `POST /ui/api/convert`, `POST /ui/api/format` (xác thực VietOps Embed Proxy).
+- `service/services/conversion.py` tách riêng logic nghiệp vụ chuyển đổi và định dạng mã khỏi tầng HTTP.
+- `service/templates/ui.py` tách riêng HTML/CSS/JS template của trang `/ui` khỏi route handler.
+- `service/security.py`, `service/http.py` và `service/config.py` dùng chung xác thực chữ ký VietOps, helper HTTP/ASGI và cấu hình runtime.
 
 ## Deploy lên Vercel
 

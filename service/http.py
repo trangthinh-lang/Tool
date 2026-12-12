@@ -158,6 +158,33 @@ async def send_json(
     await send({"type": "http.response.body", "body": encoded})
 
 
+async def send_html(
+    send: Any,
+    html: str,
+    language: str,
+    *,
+    status_code: int = 200,
+    extra_headers: tuple[tuple[bytes, bytes], ...] = (),
+) -> None:
+    encoded = html.encode("utf-8")
+    response_headers = [
+        (b"server", b"VIETOPS Server"),
+        (b"x-powered-by", b"ASP.NET"),
+        (b"content-language", language.encode("ascii")),
+        (b"content-type", b"text/html; charset=utf-8"),
+        (b"content-length", str(len(encoded)).encode("ascii")),
+    ]
+    response_headers.extend(extra_headers)
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status_code,
+            "headers": response_headers,
+        }
+    )
+    await send({"type": "http.response.body", "body": encoded})
+
+
 def language_for(
     headers: dict[str, str], request_data: dict[str, Any] | None = None
 ) -> str:
