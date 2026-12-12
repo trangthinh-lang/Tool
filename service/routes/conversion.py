@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from service.config import require_proxy_auth
 from service.context import RequestContext
 from service.http import send_json
 from service.router import RouteHandler, Router
@@ -16,7 +17,7 @@ router = Router()
 async def _require_proxy_auth(
     ctx: RequestContext, call_next: RouteHandler
 ) -> None:
-    if not verify_proxy_signature(ctx.headers):
+    if require_proxy_auth() and not verify_proxy_signature(ctx.headers):
         await ctx.send_error(
             401, "Yêu cầu giao diện phải đi qua VietOps Embed Proxy."
         )

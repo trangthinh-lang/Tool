@@ -46,3 +46,11 @@ def require_health_signature() -> bool:
         "true",
         "yes",
     )
+
+
+def require_proxy_auth() -> bool:
+    return os.environ.get("REQUIRE_PROXY_AUTH", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )

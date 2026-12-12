@@ -210,7 +210,7 @@ def ui_html(language: str) -> str:
     <nav aria-label="{history_title}"><a href="#history-panel">{history_link_label}</a></nav>
     <form id="convert-form">
       <label for="source-language">{source_language_label}</label>
-      <select id="source-language" disabled>
+      <select id="source-language">
         {source_options}
       </select>
       <small>{source_language_note}</small>
@@ -218,7 +218,7 @@ def ui_html(language: str) -> str:
       <textarea id="source" spellcheck="false">name = "VietOps"
 print(name)</textarea>
       <label for="target">{target_label}</label>
-      <select id="target" disabled>
+      <select id="target">
         <optgroup label="Common languages">
           {target_options}
         </optgroup>
@@ -226,8 +226,8 @@ print(name)</textarea>
           {secondary_target_options}
         </optgroup>
       </select>
-      <button id="format-code" type="button" disabled>{format_label}</button>
-      <button id="submit" type="submit" disabled>{convert_label}</button>
+      <button id="format-code" type="button">{format_label}</button>
+      <button id="submit" type="submit">{convert_label}</button>
     </form>
     <p id="message" role="status" aria-live="polite"></p>
     <h2>{result_label}</h2>
@@ -290,8 +290,15 @@ print(name)</textarea>
       editor.getWrapperElement().setAttribute('aria-label', {json.dumps(source_label, ensure_ascii=False)});
       editor.getWrapperElement().setAttribute('aria-multiline', 'true');
     }}
-    const basePath = location.pathname.endsWith('/') ? location.pathname : location.pathname + '/';
-    let historyKey = null;
+    function apiUrl(endpoint) {{
+      const p = location.pathname || '/';
+      if (p === '/' || p === '/api' || p === '/api/' || p === '/api/index') {{
+        return '/api/' + endpoint;
+      }}
+      const base = p.endsWith('/') ? p : p + '/';
+      return base + 'api/' + endpoint;
+    }}
+    let historyKey = 'vietops-code-converter:history:guest';
     let historyItems = [];
     let historyReady = false;
     let sourceEdited = false;
@@ -303,17 +310,14 @@ print(name)</textarea>
           sourceEdited = true;
         }}
       }});
+      editor.setOption('extraKeys', {{
+        'Ctrl-Enter': () => form.requestSubmit(),
+        'Cmd-Enter': () => form.requestSubmit()
+      }});
     }} else {{
       sourceField.addEventListener('input', () => {{
         sourceEdited = true;
       }});
-    }}
-
-    function setSessionAccess(enabled) {{
-      sourceLanguageField.disabled = !enabled;
-      targetField.disabled = !enabled;
-      button.disabled = !enabled;
-      formatButton.disabled = !enabled || sourceLanguageField.value !== 'python';
     }}
 
     function updateLanguageOptions() {{
@@ -327,9 +331,38 @@ print(name)</textarea>
           targetField.value = firstAvailable.value;
         }}
       }}
-      formatButton.disabled = !historyKey || sourceLanguageField.value !== 'python';
+      formatButton.disabled = sourceLanguageField.value !== 'python';
       if (editor) {{
         editor.setOption('mode', languageModes[sourceLanguageField.value] || 'text/plain');
+      }}
+    }}
+
+    function loadLocalHistoryForKey(key) {{
+      historyKey = key;
+      historyAccess.hidden = true;
+      historyContent.hidden = false;
+      try {{
+        const stored = localStorage.getItem(historyKey);
+        const parsed = stored === null ? [] : JSON.parse(stored);
+        if (!Array.isArray(parsed) || parsed.some((entry) =>
+          !entry || typeof entry.id !== 'string' || typeof entry.source !== 'string' ||
+          typeof entry.target !== 'string' || !supportedTargets.has(entry.target) ||
+          (entry.sourceLanguage !== undefined && (
+            typeof entry.sourceLanguage !== 'string' ||
+            !supportedSourceLanguages.has(entry.sourceLanguage)
+          )) ||
+          !(targetsBySource[entry.sourceLanguage || 'python'] || []).includes(entry.target) ||
+          typeof entry.output !== 'string' ||
+          !Number.isFinite(entry.createdAt)
+        )) {{
+          throw new Error(uiText.historyLoadError);
+        }}
+        historyItems = parsed.slice(0, 20);
+        historyReady = true;
+        renderHistory();
+      }} catch (error) {{
+        historyReady = false;
+        historyMessage.textContent = `${{uiText.historyLoadError}} ${{error instanceof Error ? error.message : String(error)}}`;
       }}
     }}
 
@@ -407,9 +440,10 @@ print(name)</textarea>
     }}
 
     async function initializeSession() {{
-      setSessionAccess(false);
+      updateLanguageOptions();
+      loadLocalHistoryForKey(historyKey);
       try {{
-        const response = await fetch(basePath + 'api/session', {{
+        const response = await fetch(apiUrl('session'), {{
           headers: {{ 'X-Lang': document.documentElement.lang }},
           cache: 'no-store'
         }});
@@ -420,44 +454,10 @@ print(name)</textarea>
         const user = data.user;
         const displayName = user.name || user.email || user.id;
         sessionStatus.textContent = `${{uiText.sessionPrefix}} ${{displayName}}${{user.role ? ` (${{user.role}})` : ''}}`;
-        historyKey = 'vietops-code-converter:history:' + encodeURIComponent(user.id);
-        historyAccess.hidden = true;
-        historyContent.hidden = false;
-        try {{
-          const stored = localStorage.getItem(historyKey);
-          const parsed = stored === null ? [] : JSON.parse(stored);
-          if (!Array.isArray(parsed) || parsed.some((entry) =>
-            !entry || typeof entry.id !== 'string' || typeof entry.source !== 'string' ||
-            typeof entry.target !== 'string' || !supportedTargets.has(entry.target) ||
-            (entry.sourceLanguage !== undefined && (
-              typeof entry.sourceLanguage !== 'string' ||
-              !supportedSourceLanguages.has(entry.sourceLanguage)
-            )) ||
-            !(targetsBySource[entry.sourceLanguage || 'python'] || []).includes(entry.target) ||
-            typeof entry.output !== 'string' ||
-            !Number.isFinite(entry.createdAt)
-          )) {{
-            throw new Error(uiText.historyLoadError);
-          }}
-          historyItems = parsed.slice(0, 20);
-          historyReady = true;
-          renderHistory();
-        }} catch (error) {{
-          historyReady = false;
-          historyMessage.textContent = `${{uiText.historyLoadError}} ${{error instanceof Error ? error.message : String(error)}}`;
-        }}
-        updateLanguageOptions();
-        setSessionAccess(true);
+        loadLocalHistoryForKey('vietops-code-converter:history:' + encodeURIComponent(user.id));
       }} catch (error) {{
-        sessionStatus.replaceChildren();
-        sessionStatus.append(document.createTextNode(uiText.loginRequired + ' '));
-        const loginLink = document.createElement('a');
-        loginLink.href = 'https://vietops.com';
-        loginLink.target = '_blank';
-        loginLink.rel = 'noopener noreferrer';
-        loginLink.textContent = uiText.loginLink;
-        sessionStatus.appendChild(loginLink);
-        sessionStatus.setAttribute('aria-label', error instanceof Error ? error.message : String(error));
+        sessionStatus.textContent = '';
+        sessionStatus.hidden = true;
       }}
     }}
 
@@ -482,14 +482,14 @@ print(name)</textarea>
     }});
 
     formatButton.addEventListener('click', async () => {{
-      if (!historyKey || sourceLanguageField.value !== 'python') {{
+      if (sourceLanguageField.value !== 'python') {{
         return;
       }}
       formatButton.disabled = true;
       message.textContent = '';
       try {{
         const source = editor ? editor.getValue() : sourceField.value;
-        const response = await fetch(basePath + 'api/format', {{
+        const response = await fetch(apiUrl('format'), {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json', 'X-Lang': document.documentElement.lang }},
           body: JSON.stringify({{ action: 'format', input: {{ code: source }} }})
@@ -516,7 +516,7 @@ print(name)</textarea>
       }} catch (error) {{
         message.textContent = error instanceof Error ? error.message : String(error);
       }} finally {{
-        formatButton.disabled = !historyKey || sourceLanguageField.value !== 'python';
+        formatButton.disabled = sourceLanguageField.value !== 'python';
       }}
     }});
 
@@ -526,7 +526,7 @@ print(name)</textarea>
       message.textContent = '';
       result.textContent = '';
       try {{
-        const response = await fetch(basePath + 'api/convert', {{
+        const response = await fetch(apiUrl('convert'), {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json', 'X-Lang': document.documentElement.lang }},
           body: JSON.stringify({{
@@ -561,7 +561,7 @@ print(name)</textarea>
       }} catch (error) {{
         message.textContent = error instanceof Error ? error.message : String(error);
       }} finally {{
-        button.disabled = !historyKey;
+        button.disabled = false;
       }}
     }});
     initializeSession();

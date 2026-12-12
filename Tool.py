@@ -139,9 +139,15 @@ def convert_between_languages(
             f"Unsupported target for {SOURCE_LANGUAGES[source_language]}. "
             f"Supported targets: {supported}."
         )
-    if source_language == "python" and target in SUPPORTED_TARGETS:
-        if target in ("python", "ts", "java", "csharp", "php"):
+    # Fast path: use the zero-overhead local IR transpiler first for all 10 primary targets
+    if target in PORTABLE_TARGETS:
+        try:
             return convert_portable(source, source_language, target)
+        except ConversionError:
+            if source_language == "python" and target in PY2MANY_LANGUAGES:
+                return convert_code(source, target)
+            raise
+    if source_language == "python" and target in PY2MANY_LANGUAGES:
         return convert_code(source, target)
     return convert_portable(source, source_language, target)
 

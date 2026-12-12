@@ -143,6 +143,10 @@ class ApplicationRoutesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("text/html", headers["content-type"])
                 self.assertIn("content-security-policy", headers)
                 self.assertIn(b"<!doctype html>", body)
+                self.assertIn(b'<select id="source-language">', body)
+                self.assertIn(b'<select id="target">', body)
+                self.assertNotIn(b'<select id="source-language" disabled>', body)
+                self.assertNotIn(b'<select id="target" disabled>', body)
 
     async def test_unknown_path_and_wrong_method(self) -> None:
         status, _, _ = await _call_asgi(self.app, "GET", "/does-not-exist")
@@ -274,15 +278,22 @@ class ApplicationRoutesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ui_api_session_convert_and_format(self) -> None:
         with patch.dict(os.environ, {"VIETOPS_SHARED_SECRET": self.secret}):
-            # Unauthenticated calls fail with 401
-            status, headers, _ = await _call_asgi(self.app, "GET", "/ui/api/session")
-            self.assertEqual(status, 401)
+            # Default non-blocking mode returns guest session so dropdowns & convert work immediately
+            status, headers, body = await _call_asgi(self.app, "GET", "/ui/api/session")
+            self.assertEqual(status, 200)
             self.assertEqual(headers["cache-control"], "no-store")
+            self.assertEqual(json.loads(body)["user"]["id"], "guest")
 
-            status, _, _ = await _call_asgi(
-                self.app, "POST", "/ui/api/convert", body=b"{}"
-            )
-            self.assertEqual(status, 401)
+            # Strict mode with REQUIRE_PROXY_AUTH=1 blocks unauthenticated calls with 401
+            with patch.dict(os.environ, {"REQUIRE_PROXY_AUTH": "1"}):
+                status, headers, _ = await _call_asgi(self.app, "GET", "/ui/api/session")
+                self.assertEqual(status, 401)
+                self.assertEqual(headers["cache-control"], "no-store")
+
+                status, _, _ = await _call_asgi(
+                    self.app, "POST", "/ui/api/convert", body=b"{}"
+                )
+                self.assertEqual(status, 401)
 
             # Authenticated session
             auth = _proxy_headers(self.secret)
