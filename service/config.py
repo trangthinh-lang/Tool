@@ -40,8 +40,8 @@ def is_secret_configured() -> bool:
     return get_configured_secret() is not None
 
 
-def allow_public_health() -> bool:
-    return os.environ.get("ALLOW_PUBLIC_HEALTH", "").strip().lower() in (
+def require_health_signature() -> bool:
+    return os.environ.get("REQUIRE_HEALTH_SIGNATURE", "").strip().lower() in (
         "1",
         "true",
         "yes",

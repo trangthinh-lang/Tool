@@ -171,10 +171,18 @@ class ApplicationRoutesTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(data["signatureVerified"])
 
         with patch.dict(os.environ, {"VIETOPS_SHARED_SECRET": f" {self.secret}\n"}):
-            # Missing timestamp -> 401 with diagnostic reason
+            # Default behavior (matching VietOps NetOps sample): returns 200 with signatureVerified=False
             status, _, body = await _call_asgi(self.app, "GET", "/health")
-            self.assertEqual(status, 401)
-            self.assertEqual(json.loads(body)["reason"], "stale_or_invalid_timestamp")
+            self.assertEqual(status, 200)
+            data = json.loads(body)
+            self.assertEqual(data["status"], "healthy")
+            self.assertFalse(data["signatureVerified"])
+
+            # With REQUIRE_HEALTH_SIGNATURE=1, unsigned health check returns 401 with reason
+            with patch.dict(os.environ, {"REQUIRE_HEALTH_SIGNATURE": "1"}):
+                status, _, body = await _call_asgi(self.app, "GET", "/health")
+                self.assertEqual(status, 401)
+                self.assertEqual(json.loads(body)["reason"], "stale_or_invalid_timestamp")
 
             # Valid HMAC with unix seconds + uppercase hex (with or without x-vietops-health-check)
             ts = str(int(time.time()))
