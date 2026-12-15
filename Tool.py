@@ -47,7 +47,7 @@ TARGET_NAMES.update(
         "csharp": "C#",
         "php": "PHP",
         **ASSEMBLY_TARGETS,
-        ASSEMBLY_ALL_TARGET: "Assembly (All 4 ISAs — x86-64 / ARM64 / RISC-V / x86)",
+        ASSEMBLY_ALL_TARGET: "Assembly (All 5 ISAs — MIPS32 / x86-64 / ARM64 / RISC-V / x86)",
     }
 )
 SUPPORTED_TARGETS = tuple(TARGET_NAMES)

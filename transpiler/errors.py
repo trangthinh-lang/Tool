@@ -20,6 +20,7 @@ SOURCE_LANGUAGES = {
     "kotlin": "Kotlin",
 }
 ASSEMBLY_TARGETS = {
+    "asm_mips": "Assembly (MIPS32 — MARS/SPIM)",
     "asm_x86_64": "Assembly (x86-64 NASM)",
     "asm_arm64": "Assembly (ARM64 / AArch64)",
     "asm_riscv64": "Assembly (RISC-V 64)",
@@ -29,6 +30,10 @@ ASSEMBLY_ALL_TARGET = "asm_all"
 ASSEMBLY_ALIASES = {
     "asm": "asm_x86_64",
     "assembly": "asm_x86_64",
+    "mips": "asm_mips",
+    "mips32": "asm_mips",
+    "mars": "asm_mips",
+    "spim": "asm_mips",
     "x86_64": "asm_x86_64",
     "x64": "asm_x86_64",
     "nasm": "asm_x86_64",

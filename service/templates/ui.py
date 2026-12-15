@@ -26,9 +26,9 @@ def ui_html(language: str) -> str:
     format_label = "Format Python" if language == "en" else "Định dạng Python"
     source_language_label = "Input language" if language == "en" else "Ngôn ngữ nguồn"
     source_language_note = (
-        "Local deterministic transpiler (no AI): Many-to-N IR converts 10 languages into each other and into N Assembly ISAs (x86-64 NASM, ARM64/AArch64, RISC-V 64, x86 32-bit)."
+        "Local deterministic transpiler (no AI): Many-to-N IR converts 10 languages into each other and into N Assembly ISAs (MIPS32 MARS/SPIM, x86-64 NASM, ARM64/AArch64, RISC-V 64, x86 32-bit)."
         if language == "en"
-        else "Bộ dịch cục bộ không dùng AI (quan hệ Nhiều-N qua IR chung): chuyển 10 ngôn ngữ qua lại và dịch sang N kiến trúc Assembly (x86-64 NASM, ARM64/AArch64, RISC-V 64, x86 32-bit)."
+        else "Bộ dịch cục bộ không dùng AI (quan hệ Nhiều-N qua IR chung): chuyển 10 ngôn ngữ qua lại và dịch sang N kiến trúc Assembly (MIPS32 MARS/SPIM, x86-64 NASM, ARM64/AArch64, RISC-V 64, x86 32-bit)."
     )
     source_label = "Source code" if language == "en" else "Mã nguồn"
     target_label = "Output language" if language == "en" else "Ngôn ngữ đích"

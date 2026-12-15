@@ -2,6 +2,7 @@
 
 Supports N target Assembly ISAs from a single shared IR produced by any of the
 10 source-language frontends (Python, JS, TS, Java, C#, Go, C++, Rust, PHP, Kotlin):
+  - asm_mips   : MIPS32 Assembly (O32 ABI, MARS / QtSPIM syscalls)
   - asm_x86_64 : x86-64 Intel / NASM syntax (System V AMD64 ABI)
   - asm_arm64  : ARM64 / AArch64 GNU GAS syntax (AAPCS64 ABI)
   - asm_riscv64: RISC-V 64-bit RV64IM GNU GAS syntax (LP64 ABI)
@@ -102,6 +103,18 @@ class _ISAConfig:
 
 
 _ISA_CONFIGS: dict[str, _ISAConfig] = {
+    "asm_mips": _ISAConfig(
+        key="asm_mips",
+        display_name=ASSEMBLY_TARGETS["asm_mips"],
+        arch_label="MIPS32 (32-bit)",
+        abi_label="MIPS O32 ABI (MARS / QtSPIM syscalls)",
+        syntax_label="MIPS32 Assembly",
+        comment_prefix="#",
+        word_size=4,
+        int_fmt="%d",
+        arg_regs=("$a0", "$a1", "$a2", "$a3"),
+        build_hint="Run directly in MARS 4.5 / QtSPIM (or assemble with mips-linux-gnu-as)",
+    ),
     "asm_x86_64": _ISAConfig(
         key="asm_x86_64",
         display_name=ASSEMBLY_TARGETS["asm_x86_64"],
@@ -310,18 +323,22 @@ class AssemblyCodeGenerator:
 
     def _next_label(self, prefix: str = "L") -> str:
         self._label_id += 1
+        if self.target == "asm_mips":
+            return f"{prefix}_{self._label_id}"
         return f".{prefix}_{self._label_id}"
 
     def _intern_string(self, text: str) -> str:
         if text not in self._strings:
-            label = f".Lstr_{len(self._string_order)}"
+            prefix = "Lstr_" if self.target == "asm_mips" else ".Lstr_"
+            label = f"{prefix}{len(self._string_order)}"
             self._strings[text] = label
             self._string_order.append((label, text))
         return self._strings[text]
 
     def _intern_float(self, val: float) -> str:
         if val not in self._floats:
-            label = f".Lflt_{len(self._float_order)}"
+            prefix = "Lflt_" if self.target == "asm_mips" else ".Lflt_"
+            label = f"{prefix}{len(self._float_order)}"
             self._floats[val] = label
             self._float_order.append((label, val))
         return self._floats[val]
@@ -651,7 +668,11 @@ class AssemblyCodeGenerator:
 
         self._emit_load_imm(0, comment="exit code 0")
         self._emit(f"{self._epilogue_label}:")
-        self._emit_epilogue(frame_size)
+        if self.target == "asm_mips":
+            self._emit_inst("li $v0, 10", "syscall 10: exit program")
+            self._emit_inst("syscall")
+        else:
+            self._emit_epilogue(frame_size)
         return "\n".join(self._lines)
 
     # ------------------------------------------------------------------
@@ -683,6 +704,12 @@ class AssemblyCodeGenerator:
             self._emit_inst("push ebp")
             self._emit_inst("mov ebp, esp")
             self._emit_inst(f"sub esp, {frame_size}", f"allocate {frame_size}B frame")
+        elif self.target == "asm_mips":
+            total = frame_size + 8
+            self._emit_inst(f"addi $sp, $sp, -{total}", f"allocate {total}B frame")
+            self._emit_inst(f"sw $ra, {total - 4}($sp)")
+            self._emit_inst(f"sw $fp, {total - 8}($sp)")
+            self._emit_inst(f"addi $fp, $sp, {total}")
 
     def _emit_epilogue(self, frame_size: int) -> None:
         if self.target == "asm_x86_64":
@@ -703,6 +730,12 @@ class AssemblyCodeGenerator:
             self._emit_inst("mov esp, ebp")
             self._emit_inst("pop ebp")
             self._emit_inst("ret")
+        elif self.target == "asm_mips":
+            total = frame_size + 8
+            self._emit_inst(f"lw $ra, {total - 4}($sp)")
+            self._emit_inst(f"lw $fp, {total - 8}($sp)")
+            self._emit_inst(f"addi $sp, $sp, {total}")
+            self._emit_inst("jr $ra")
 
     def _emit_store_param(self, index: int, name: str) -> None:
         off = self._frame.slots[name]
@@ -734,6 +767,14 @@ class AssemblyCodeGenerator:
             caller_off = 8 + index * 4
             self._emit_inst(f"mov eax, [ebp + {caller_off}]", f"param {name}")
             self._emit_inst(f"mov [ebp - {off}], eax")
+        elif self.target == "asm_mips":
+            if index < len(self.isa.arg_regs):
+                reg = self.isa.arg_regs[index]
+                self._emit_inst(f"sw {reg}, -{off + 8}($fp)", f"param {name}")
+            else:
+                caller_off = (index - len(self.isa.arg_regs)) * 4
+                self._emit_inst(f"lw $t0, {caller_off}($fp)", f"stack param {name}")
+                self._emit_inst(f"sw $t0, -{off + 8}($fp)")
 
     def _emit_arm64_str(self, reg: str, neg_off: int, comment: str = "") -> None:
         if neg_off <= 256:
@@ -785,6 +826,11 @@ class AssemblyCodeGenerator:
                 self._emit_inst("xor eax, eax", comment)
             else:
                 self._emit_inst(f"mov eax, {value}", comment)
+        elif self.target == "asm_mips":
+            if value == 0:
+                self._emit_inst("move $v0, $zero", comment)
+            else:
+                self._emit_inst(f"li $v0, {value}", comment)
 
     def _emit_load_label_addr(self, label: str, comment: str = "") -> None:
         if self.target == "asm_x86_64":
@@ -796,6 +842,8 @@ class AssemblyCodeGenerator:
             self._emit_inst(f"la a0, {label}", comment)
         elif self.target == "asm_x86":
             self._emit_inst(f"mov eax, {label}", comment)
+        elif self.target == "asm_mips":
+            self._emit_inst(f"la $v0, {label}", comment)
 
     def _emit_load_slot(self, offset: int, comment: str = "") -> None:
         if self.target == "asm_x86_64":
@@ -806,6 +854,8 @@ class AssemblyCodeGenerator:
             self._emit_rv_ld("a0", offset + 16, comment)
         elif self.target == "asm_x86":
             self._emit_inst(f"mov eax, [ebp - {offset}]", comment)
+        elif self.target == "asm_mips":
+            self._emit_inst(f"lw $v0, -{offset + 8}($fp)", comment)
 
     def _emit_store_slot(self, offset: int, comment: str = "") -> None:
         if self.target == "asm_x86_64":
@@ -816,6 +866,8 @@ class AssemblyCodeGenerator:
             self._emit_rv_sd("a0", offset + 16, comment)
         elif self.target == "asm_x86":
             self._emit_inst(f"mov [ebp - {offset}], eax", comment)
+        elif self.target == "asm_mips":
+            self._emit_inst(f"sw $v0, -{offset + 8}($fp)", comment)
 
     def _emit_load_slot_addr(self, offset: int, comment: str = "") -> None:
         if self.target == "asm_x86_64":
@@ -826,6 +878,8 @@ class AssemblyCodeGenerator:
             self._emit_inst(f"addi a0, s0, -{offset + 16}", comment)
         elif self.target == "asm_x86":
             self._emit_inst(f"lea eax, [ebp - {offset}]", comment)
+        elif self.target == "asm_mips":
+            self._emit_inst(f"addi $v0, $fp, -{offset + 8}", comment)
 
     def _emit_push_acc(self) -> None:
         if self.target == "asm_x86_64":
@@ -837,9 +891,12 @@ class AssemblyCodeGenerator:
             self._emit_inst("sd a0, 0(sp)")
         elif self.target == "asm_x86":
             self._emit_inst("push eax")
+        elif self.target == "asm_mips":
+            self._emit_inst("addi $sp, $sp, -4")
+            self._emit_inst("sw $v0, 0($sp)")
 
     def _emit_pop_to_scratch(self) -> None:
-        """Pop saved left operand into secondary register (rcx / x1 / t0 / ecx)."""
+        """Pop saved left operand into secondary register (rcx / x1 / t0 / ecx / $t0)."""
         if self.target == "asm_x86_64":
             self._emit_inst("pop rcx")
         elif self.target == "asm_arm64":
@@ -849,13 +906,16 @@ class AssemblyCodeGenerator:
             self._emit_inst("addi sp, sp, 16")
         elif self.target == "asm_x86":
             self._emit_inst("pop ecx")
+        elif self.target == "asm_mips":
+            self._emit_inst("lw $t0, 0($sp)")
+            self._emit_inst("addi $sp, $sp, 4")
 
     def _emit_jmp(self, label: str, comment: str = "") -> None:
         if self.target in ("asm_x86_64", "asm_x86"):
             self._emit_inst(f"jmp {label}", comment)
         elif self.target == "asm_arm64":
             self._emit_inst(f"b {label}", comment)
-        elif self.target == "asm_riscv64":
+        elif self.target in ("asm_riscv64", "asm_mips"):
             self._emit_inst(f"j {label}", comment)
 
     def _emit_jz(self, label: str, comment: str = "") -> None:
@@ -869,6 +929,8 @@ class AssemblyCodeGenerator:
         elif self.target == "asm_x86":
             self._emit_inst("test eax, eax")
             self._emit_inst(f"jz {label}", comment)
+        elif self.target == "asm_mips":
+            self._emit_inst(f"beq $v0, $zero, {label}", comment)
 
     def _emit_jnz(self, label: str, comment: str = "") -> None:
         if self.target == "asm_x86_64":
@@ -881,6 +943,8 @@ class AssemblyCodeGenerator:
         elif self.target == "asm_x86":
             self._emit_inst("test eax, eax")
             self._emit_inst(f"jnz {label}", comment)
+        elif self.target == "asm_mips":
+            self._emit_inst(f"bne $v0, $zero, {label}", comment)
 
     def _emit_direct_call(self, symbol: str, stack_arg_bytes: int = 0) -> None:
         if self.target == "asm_x86_64":
@@ -899,6 +963,10 @@ class AssemblyCodeGenerator:
             self._emit_inst(f"call {symbol}")
             if stack_arg_bytes:
                 self._emit_inst(f"add esp, {stack_arg_bytes}")
+        elif self.target == "asm_mips":
+            self._emit_inst(f"jal {symbol}")
+            if stack_arg_bytes:
+                self._emit_inst(f"addi $sp, $sp, {stack_arg_bytes}")
 
     def _emit_call_with_exprs(
         self, symbol: str, arg_exprs: list[Expr], *, is_variadic: bool = False
@@ -913,7 +981,7 @@ class AssemblyCodeGenerator:
             self._emit_direct_call(symbol, len(arg_exprs) * 4)
             return
 
-        # Register-based 64-bit ABIs (x86-64, ARM64, RISC-V 64)
+        # Register-based ABIs (x86-64, ARM64, RISC-V 64, MIPS32 O32)
         # Evaluate right-to-left onto stack so nested calls never clobber arg regs
         n = len(arg_exprs)
         for arg in reversed(arg_exprs):
@@ -930,6 +998,9 @@ class AssemblyCodeGenerator:
             elif self.target == "asm_riscv64":
                 self._emit_inst(f"ld {reg}, 0(sp)")
                 self._emit_inst("addi sp, sp, 16")
+            elif self.target == "asm_mips":
+                self._emit_inst(f"lw {reg}, 0($sp)")
+                self._emit_inst("addi $sp, $sp, 4")
 
         overflow = n - reg_count
         if self.target == "asm_x86_64":
@@ -938,6 +1009,8 @@ class AssemblyCodeGenerator:
             self._emit_direct_call(symbol, overflow * 8)
         elif self.target in ("asm_arm64", "asm_riscv64"):
             self._emit_direct_call(symbol, overflow * 16)
+        elif self.target == "asm_mips":
+            self._emit_direct_call(symbol, overflow * 4)
 
     # ------------------------------------------------------------------
     # Statements
@@ -1012,8 +1085,13 @@ class AssemblyCodeGenerator:
             ok_lbl = self._next_label("L_assert_ok")
             self._emit_expr(st.test)
             self._emit_jnz(ok_lbl)
-            self._externs.add("exit")
-            self._emit_call_with_exprs("exit", [Literal(1)])
+            if self.target == "asm_mips":
+                self._emit_inst("li $a0, 1", "exit status 1")
+                self._emit_inst("li $v0, 17", "syscall 17: exit2")
+                self._emit_inst("syscall")
+            else:
+                self._externs.add("exit")
+                self._emit_call_with_exprs("exit", [Literal(1)])
             self._emit(f"{ok_lbl}:")
             return
         if isinstance(st, TryCatch):
@@ -1034,8 +1112,13 @@ class AssemblyCodeGenerator:
             return
         if isinstance(st, Throw):
             self._emit_comment("throw error -> exit(1)")
-            self._externs.add("exit")
-            self._emit_call_with_exprs("exit", [Literal(1)])
+            if self.target == "asm_mips":
+                self._emit_inst("li $a0, 1", "exit status 1")
+                self._emit_inst("li $v0, 17", "syscall 17: exit2")
+                self._emit_inst("syscall")
+            else:
+                self._externs.add("exit")
+                self._emit_call_with_exprs("exit", [Literal(1)])
             return
         if isinstance(st, DestructureList):
             for idx, name in enumerate(st.names):
@@ -1130,6 +1213,8 @@ class AssemblyCodeGenerator:
             self._emit_inst(f"sd a0, {field_off}(t0)", f".{attr.name} = ...")
         elif self.target == "asm_x86":
             self._emit_inst(f"mov [ecx + {field_off}], eax", f".{attr.name} = ...")
+        elif self.target == "asm_mips":
+            self._emit_inst(f"sw $v0, {field_off}($t0)", f".{attr.name} = ...")
 
     def _emit_index_store(self, idx_expr: Index, val_expr: Expr) -> None:
         self._emit_expr(idx_expr.target)
@@ -1159,8 +1244,49 @@ class AssemblyCodeGenerator:
             self._emit_inst("pop edx", "index")
             self._emit_inst("pop ecx", "base ptr")
             self._emit_inst(f"mov [ecx + edx*{ws}], eax", "arr[i] = val")
+        elif self.target == "asm_mips":
+            self._emit_inst("lw $t1, 0($sp)", "index")
+            self._emit_inst("addi $sp, $sp, 4")
+            self._emit_inst("lw $t0, 0($sp)", "base ptr")
+            self._emit_inst("addi $sp, $sp, 4")
+            self._emit_inst("sll $t1, $t1, 2")
+            self._emit_inst("add $t0, $t0, $t1")
+            self._emit_inst("sw $v0, 0($t0)", "arr[i] = val")
+
+    def _emit_mips_print_expr(self, expr: Expr) -> None:
+        self._emit_expr(expr)
+        t = self._expr_type(expr)
+        self._emit_inst("move $a0, $v0")
+        if t == STRING_TYPE:
+            self._emit_inst("li $v0, 4", "syscall 4: print_string")
+        else:
+            self._emit_inst("li $v0, 1", "syscall 1: print_int")
+        self._emit_inst("syscall")
 
     def _emit_print(self, st: Print) -> None:
+        if self.target == "asm_mips":
+            nl_lbl = self._intern_string("\n")
+            if not st.args:
+                self._emit_inst(f"la $a0, {nl_lbl}")
+                self._emit_inst("li $v0, 4", "syscall 4: print newline")
+                self._emit_inst("syscall")
+                return
+            sp_lbl = self._intern_string(" ") if len(st.args) > 1 else ""
+            for idx, arg in enumerate(st.args):
+                if idx > 0:
+                    self._emit_inst(f"la $a0, {sp_lbl}")
+                    self._emit_inst("li $v0, 4", "print space")
+                    self._emit_inst("syscall")
+                if isinstance(arg, InterpolatedString):
+                    for part in arg.parts:
+                        self._emit_mips_print_expr(part)
+                else:
+                    self._emit_mips_print_expr(arg)
+            self._emit_inst(f"la $a0, {nl_lbl}")
+            self._emit_inst("li $v0, 4", "syscall 4: print newline")
+            self._emit_inst("syscall")
+            return
+
         self._externs.add("printf")
         if not st.args:
             fmt_lbl = self._intern_string("\n")
@@ -1199,6 +1325,14 @@ class AssemblyCodeGenerator:
         return self.isa.int_fmt
 
     def _emit_read_input(self, st: ReadInput) -> None:
+        if self.target == "asm_mips":
+            for tgt in st.targets:
+                if isinstance(tgt, Var):
+                    slot = self._frame.ensure_slot(tgt.name, INT_TYPE)
+                    self._emit_inst("li $v0, 5", f"syscall 5: read_int -> {tgt.name}")
+                    self._emit_inst("syscall")
+                    self._emit_store_slot(slot, f"{tgt.name} = input")
+            return
         self._externs.add("scanf")
         fmt_lbl = self._intern_string(self.isa.int_fmt)
         for tgt in st.targets:
@@ -1533,6 +1667,9 @@ class AssemblyCodeGenerator:
                 self._emit_inst("fmv.x.d a0, fa0")
             elif self.target == "asm_x86":
                 self._emit_inst(f"mov eax, {int(v)}", f"float {v} (int trunc)")
+            elif self.target == "asm_mips":
+                self._emit_inst(f"l.d $f0, {lbl}", f"float {v}")
+                self._emit_inst("mfc1 $v0, $f0")
         elif isinstance(v, str):
             lbl = self._intern_string(v)
             self._emit_load_label_addr(lbl, f'"{v[:24]}"')
@@ -1550,6 +1687,8 @@ class AssemblyCodeGenerator:
                 self._emit_inst("neg a0, a0")
             elif self.target == "asm_x86":
                 self._emit_inst("neg eax")
+            elif self.target == "asm_mips":
+                self._emit_inst("subu $v0, $zero, $v0")
         elif expr.op == "~":
             if self.target == "asm_x86_64":
                 self._emit_inst("not rax")
@@ -1559,6 +1698,8 @@ class AssemblyCodeGenerator:
                 self._emit_inst("not a0, a0")
             elif self.target == "asm_x86":
                 self._emit_inst("not eax")
+            elif self.target == "asm_mips":
+                self._emit_inst("nor $v0, $v0, $zero")
         elif expr.op == "not":
             if self.target == "asm_x86_64":
                 self._emit_inst("test rax, rax")
@@ -1573,6 +1714,8 @@ class AssemblyCodeGenerator:
                 self._emit_inst("test eax, eax")
                 self._emit_inst("sete al")
                 self._emit_inst("movzx eax, al")
+            elif self.target == "asm_mips":
+                self._emit_inst("sltiu $v0, $v0, 1")
 
     def _emit_binop(self, expr: BinOp) -> None:
         if expr.op == "**":
@@ -1691,6 +1834,29 @@ class AssemblyCodeGenerator:
             elif op == ">>":
                 self._emit_inst("xchg eax, ecx")
                 self._emit_inst("sar eax, cl")
+        elif self.target == "asm_mips":
+            if op == "+":
+                self._emit_inst("add $v0, $t0, $v0")
+            elif op == "-":
+                self._emit_inst("sub $v0, $t0, $v0")
+            elif op == "*":
+                self._emit_inst("mul $v0, $t0, $v0")
+            elif op in ("/", "//"):
+                self._emit_inst("div $t0, $v0")
+                self._emit_inst("mflo $v0", "quotient")
+            elif op == "%":
+                self._emit_inst("div $t0, $v0")
+                self._emit_inst("mfhi $v0", "remainder")
+            elif op == "&":
+                self._emit_inst("and $v0, $t0, $v0")
+            elif op == "|":
+                self._emit_inst("or $v0, $t0, $v0")
+            elif op == "^":
+                self._emit_inst("xor $v0, $t0, $v0")
+            elif op == "<<":
+                self._emit_inst("sllv $v0, $t0, $v0")
+            elif op == ">>":
+                self._emit_inst("srav $v0, $t0, $v0")
 
     def _emit_compare(self, expr: Compare) -> None:
         if expr.op in ("in", "not in"):
@@ -1720,10 +1886,12 @@ class AssemblyCodeGenerator:
             self._emit_inst("test eax, eax")
             self._emit_inst("setne al")
             self._emit_inst("movzx eax, al")
+        elif self.target == "asm_mips":
+            self._emit_inst("sltu $v0, $zero, $v0")
 
     def _emit_compare_popped(self, op: str) -> None:
         """Compare saved left (on stack) against right (in ACC); result 0/1 in ACC."""
-        self._emit_pop_to_scratch()  # left in rcx / x1 / t0 / ecx; right in ACC
+        self._emit_pop_to_scratch()  # left in rcx / x1 / t0 / ecx / $t0; right in ACC
         if self.target == "asm_x86_64":
             cc = {"==": "sete", "!=": "setne", "<": "setl", "<=": "setle", ">": "setg", ">=": "setge"}.get(op, "sete")
             self._emit_inst("cmp rcx, rax")
@@ -1758,6 +1926,26 @@ class AssemblyCodeGenerator:
             self._emit_inst("cmp ecx, eax")
             self._emit_inst(f"{cc} al")
             self._emit_inst("movzx eax, al")
+        elif self.target == "asm_mips":
+            if op == "==":
+                self._emit_inst("xor $v0, $t0, $v0")
+                self._emit_inst("sltiu $v0, $v0, 1")
+            elif op == "!=":
+                self._emit_inst("xor $v0, $t0, $v0")
+                self._emit_inst("sltu $v0, $zero, $v0")
+            elif op == "<":
+                self._emit_inst("slt $v0, $t0, $v0")
+            elif op == ">":
+                self._emit_inst("slt $v0, $v0, $t0")
+            elif op == "<=":
+                self._emit_inst("slt $v0, $v0, $t0")
+                self._emit_inst("xori $v0, $v0, 1")
+            elif op == ">=":
+                self._emit_inst("slt $v0, $t0, $v0")
+                self._emit_inst("xori $v0, $v0, 1")
+            else:
+                self._emit_inst("xor $v0, $t0, $v0")
+                self._emit_inst("sltiu $v0, $v0, 1")
 
     def _emit_boolop(self, expr: BoolOp) -> None:
         if not expr.values:
@@ -1812,13 +2000,16 @@ class AssemblyCodeGenerator:
                 self._emit_inst("test eax, eax")
                 self._emit_inst(f"jns {pos_lbl}")
                 self._emit_inst("neg eax")
+            elif self.target == "asm_mips":
+                self._emit_inst(f"bgez $v0, {pos_lbl}")
+                self._emit_inst("subu $v0, $zero, $v0")
             self._emit(f"{pos_lbl}:")
             return
         if fname in ("min", "max") and len(expr.args) == 2:
             self._emit_expr(expr.args[0])
             self._emit_push_acc()
             self._emit_expr(expr.args[1])
-            self._emit_pop_to_scratch()  # left in rcx / x1 / t0 / ecx; right in ACC
+            self._emit_pop_to_scratch()  # left in rcx / x1 / t0 / ecx / $t0; right in ACC
             keep_lbl = self._next_label(f"L_{fname}_keep")
             if self.target == "asm_x86_64":
                 self._emit_inst("cmp rcx, rax")
@@ -1835,6 +2026,14 @@ class AssemblyCodeGenerator:
                 self._emit_inst("cmp ecx, eax")
                 self._emit_inst(f"{'jge' if fname == 'min' else 'jle'} {keep_lbl}")
                 self._emit_inst("mov eax, ecx")
+            elif self.target == "asm_mips":
+                if fname == "min":
+                    self._emit_inst("slt $t1, $t0, $v0")
+                    self._emit_inst(f"beq $t1, $zero, {keep_lbl}")
+                else:
+                    self._emit_inst("slt $t1, $v0, $t0")
+                    self._emit_inst(f"beq $t1, $zero, {keep_lbl}")
+                self._emit_inst("move $v0, $t0")
             self._emit(f"{keep_lbl}:")
             return
         if fname == "pow" and len(expr.args) == 2:
@@ -1846,6 +2045,10 @@ class AssemblyCodeGenerator:
             self._emit_call_with_exprs(fname, expr.args)
             return
         if fname == "input":
+            if self.target == "asm_mips":
+                self._emit_inst("li $v0, 5", "syscall 5: read_int")
+                self._emit_inst("syscall")
+                return
             self._externs.add("scanf")
             tmp = self._frame.alloc_temp("input_val")
             fmt_lbl = self._intern_string(self.isa.int_fmt)
@@ -1907,10 +2110,16 @@ class AssemblyCodeGenerator:
 
     def _emit_new_obj(self, expr: NewObj) -> None:
         size = self._class_sizes.get(expr.class_name, self.isa.word_size)
-        self._externs.add("malloc")
         obj_slot = self._frame.alloc_temp(f"new_{expr.class_name}")
-        self._emit_call_with_exprs("malloc", [Literal(size)])
-        self._emit_store_slot(obj_slot, f"alloc {expr.class_name} ({size}B)")
+        if self.target == "asm_mips":
+            self._emit_inst(f"li $a0, {size}", f"sbrk {size}B for {expr.class_name}")
+            self._emit_inst("li $v0, 9", "syscall 9: sbrk heap alloc")
+            self._emit_inst("syscall")
+            self._emit_store_slot(obj_slot, f"alloc {expr.class_name} ({size}B)")
+        else:
+            self._externs.add("malloc")
+            self._emit_call_with_exprs("malloc", [Literal(size)])
+            self._emit_store_slot(obj_slot, f"alloc {expr.class_name} ({size}B)")
         if expr.class_name in self._class_layouts:
             ctor_sym = f"{_sanitize_symbol(expr.class_name)}_init"
             self._emit_call_with_exprs(
@@ -1949,12 +2158,14 @@ class AssemblyCodeGenerator:
             self._emit_inst(f"ld a0, {field_off}(a0)", f".{attr.name}")
         elif self.target == "asm_x86":
             self._emit_inst(f"mov eax, [eax + {field_off}]", f".{attr.name}")
+        elif self.target == "asm_mips":
+            self._emit_inst(f"lw $v0, {field_off}($v0)", f".{attr.name}")
 
     def _emit_index_load(self, expr: Index) -> None:
         self._emit_expr(expr.target)
         self._emit_push_acc()
         self._emit_expr(expr.index)
-        self._emit_pop_to_scratch()  # base in rcx / x1 / t0 / ecx; index in ACC
+        self._emit_pop_to_scratch()  # base in rcx / x1 / t0 / ecx / $t0; index in ACC
         ws = self.isa.word_size
         if self.target == "asm_x86_64":
             self._emit_inst(f"mov rax, [rcx + rax*{ws}]", "arr[i]")
@@ -1966,12 +2177,31 @@ class AssemblyCodeGenerator:
             self._emit_inst("ld a0, 0(t0)", "arr[i]")
         elif self.target == "asm_x86":
             self._emit_inst(f"mov eax, [ecx + eax*{ws}]", "arr[i]")
+        elif self.target == "asm_mips":
+            self._emit_inst("sll $v0, $v0, 2")
+            self._emit_inst("add $t0, $t0, $v0")
+            self._emit_inst("lw $v0, 0($t0)", "arr[i]")
 
     # ------------------------------------------------------------------
     # Built-in integer exponentiation helper (__vops_ipow)
     # ------------------------------------------------------------------
 
     def _emit_pow_helper(self) -> str:
+        if self.target == "asm_mips":
+            return "\n".join(
+                [
+                    "# Helper: __vops_ipow(base=$a0, exp=$a1) -> $v0",
+                    "__vops_ipow:",
+                    "    li $v0, 1",
+                    "L_ipow_loop:",
+                    "    blez $a1, L_ipow_done",
+                    "    mul $v0, $v0, $a0",
+                    "    addi $a1, $a1, -1",
+                    "    j L_ipow_loop",
+                    "L_ipow_done:",
+                    "    jr $ra",
+                ]
+            )
         if self.target == "asm_x86_64":
             return "\n".join(
                 [
@@ -2081,6 +2311,28 @@ class AssemblyCodeGenerator:
                     ro.append(f"    {lbl}: dq {fval!r}")
                 sections.append("\n".join(ro) + "\n")
             text_sec = ["section .text", "    global main", ""]
+            text_sec.extend(block + "\n" for block in func_blocks)
+            sections.append("\n".join(text_sec))
+        elif self.target == "asm_mips":
+            # MIPS32 (MARS / QtSPIM compatible: .data with .asciiz, .eqv, .text, .globl main)
+            if self._enum_values:
+                enum_lines = [f"{c} Enum constants"] + [
+                    f".eqv {_sanitize_symbol(en)}_{_sanitize_symbol(mn)} {val}"
+                    for (en, mn), val in self._enum_values.items()
+                ]
+                sections.append("\n".join(enum_lines) + "\n")
+            if self._string_order or self._float_order:
+                data_sec = [".data"]
+                for lbl, text in self._string_order:
+                    data_sec.append(f'{lbl}: .asciiz "{_gas_escape(text)}"')
+                if self._float_order:
+                    data_sec.append("    .align 3")
+                    for lbl, fval in self._float_order:
+                        if not math.isfinite(fval):
+                            fval = 0.0
+                        data_sec.append(f"{lbl}: .double {fval!r}")
+                sections.append("\n".join(data_sec) + "\n")
+            text_sec = [".text", "    .globl main", ""]
             text_sec.extend(block + "\n" for block in func_blocks)
             sections.append("\n".join(text_sec))
         else:
