@@ -12,10 +12,14 @@ from pathlib import Path
 from typing import Iterable
 
 from portable import (
+    ASSEMBLY_ALL_TARGET,
+    ASSEMBLY_TARGETS,
     ConversionError,
     PORTABLE_TARGETS,
     SOURCE_LANGUAGES,
     convert_portable,
+    convert_to_targets,
+    normalize_target,
 )
 
 
@@ -42,12 +46,15 @@ TARGET_NAMES.update(
         "java": "Java",
         "csharp": "C#",
         "php": "PHP",
+        **ASSEMBLY_TARGETS,
+        ASSEMBLY_ALL_TARGET: "Assembly (All 4 ISAs — x86-64 / ARM64 / RISC-V / x86)",
     }
 )
 SUPPORTED_TARGETS = tuple(TARGET_NAMES)
 SUPPORTED_SOURCE_LANGUAGES = tuple(SOURCE_LANGUAGES)
+_COMMON_TARGETS = PORTABLE_TARGETS + (ASSEMBLY_ALL_TARGET,)
 TARGETS_BY_SOURCE = {
-    source: SUPPORTED_TARGETS if source == "python" else PORTABLE_TARGETS
+    source: SUPPORTED_TARGETS if source == "python" else _COMMON_TARGETS
     for source in SUPPORTED_SOURCE_LANGUAGES
 }
 
@@ -133,23 +140,63 @@ def convert_between_languages(
 ) -> str:
     if source_language not in SOURCE_LANGUAGES:
         raise ConversionError(f"Unsupported source language: {source_language}")
-    if target not in TARGETS_BY_SOURCE[source_language]:
+    resolved = normalize_target(target)
+    if resolved not in TARGETS_BY_SOURCE[source_language]:
         supported = ", ".join(TARGETS_BY_SOURCE[source_language])
         raise ConversionError(
             f"Unsupported target for {SOURCE_LANGUAGES[source_language]}. "
             f"Supported targets: {supported}."
         )
-    # Fast path: use the zero-overhead local IR transpiler first for all 10 primary targets
-    if target in PORTABLE_TARGETS:
+    if resolved == ASSEMBLY_ALL_TARGET:
+        multi = convert_to_targets(source, source_language, (ASSEMBLY_ALL_TARGET,))
+        return "\n\n".join(multi[key].rstrip() for key in ASSEMBLY_TARGETS if key in multi) + "\n"
+    # Fast path: use the zero-overhead local IR transpiler first for all primary + Assembly targets
+    if resolved in PORTABLE_TARGETS:
         try:
-            return convert_portable(source, source_language, target)
+            return convert_portable(source, source_language, resolved)
         except ConversionError:
-            if source_language == "python" and target in PY2MANY_LANGUAGES:
-                return convert_code(source, target)
+            if source_language == "python" and resolved in PY2MANY_LANGUAGES:
+                return convert_code(source, resolved)
             raise
-    if source_language == "python" and target in PY2MANY_LANGUAGES:
-        return convert_code(source, target)
-    return convert_portable(source, source_language, target)
+    if source_language == "python" and resolved in PY2MANY_LANGUAGES:
+        return convert_code(source, resolved)
+    return convert_portable(source, source_language, resolved)
+
+
+def convert_between_languages_multi(
+    source: str, source_language: str, targets: Iterable[str]
+) -> dict[str, str]:
+    """Convert one source program into N target languages/Assembly ISAs (Many-to-N)."""
+    if source_language not in SOURCE_LANGUAGES:
+        raise ConversionError(f"Unsupported source language: {source_language}")
+
+    expanded: list[str] = []
+    for raw in targets:
+        resolved = normalize_target(raw)
+        if resolved == ASSEMBLY_ALL_TARGET:
+            for asm_key in ASSEMBLY_TARGETS:
+                if asm_key not in expanded:
+                    expanded.append(asm_key)
+        else:
+            if resolved not in TARGETS_BY_SOURCE[source_language]:
+                supported = ", ".join(TARGETS_BY_SOURCE[source_language])
+                raise ConversionError(
+                    f"Unsupported target '{raw}' for {SOURCE_LANGUAGES[source_language]}. "
+                    f"Supported targets: {supported}."
+                )
+            if resolved not in expanded:
+                expanded.append(resolved)
+
+    if not expanded:
+        raise ConversionError("At least one target language or assembly ISA is required.")
+
+    # Use single-pass IR compilation when all targets are portable / Assembly
+    if all(t in PORTABLE_TARGETS for t in expanded):
+        return convert_to_targets(source, source_language, expanded)
+
+    return {
+        t: convert_between_languages(source, source_language, t) for t in expanded
+    }
 
 
 def format_python_code(source: str) -> str:

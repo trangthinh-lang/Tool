@@ -19,5 +19,25 @@ SOURCE_LANGUAGES = {
     "php": "PHP",
     "kotlin": "Kotlin",
 }
-PORTABLE_TARGETS = tuple(SOURCE_LANGUAGES)
+ASSEMBLY_TARGETS = {
+    "asm_x86_64": "Assembly (x86-64 NASM)",
+    "asm_arm64": "Assembly (ARM64 / AArch64)",
+    "asm_riscv64": "Assembly (RISC-V 64)",
+    "asm_x86": "Assembly (x86 32-bit NASM)",
+}
+ASSEMBLY_ALL_TARGET = "asm_all"
+ASSEMBLY_ALIASES = {
+    "asm": "asm_x86_64",
+    "assembly": "asm_x86_64",
+    "x86_64": "asm_x86_64",
+    "x64": "asm_x86_64",
+    "nasm": "asm_x86_64",
+    "arm64": "asm_arm64",
+    "aarch64": "asm_arm64",
+    "riscv": "asm_riscv64",
+    "riscv64": "asm_riscv64",
+    "x86": "asm_x86",
+    "ia32": "asm_x86",
+}
+PORTABLE_TARGETS = tuple(SOURCE_LANGUAGES) + tuple(ASSEMBLY_TARGETS)
 STATIC_TARGETS = frozenset({"ts", "java", "csharp", "go", "cpp", "rust", "kotlin"})

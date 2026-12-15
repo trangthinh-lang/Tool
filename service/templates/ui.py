@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import json
 
-from Tool import SOURCE_LANGUAGES, TARGETS_BY_SOURCE, TARGET_NAMES
+from Tool import (
+    ASSEMBLY_ALL_TARGET,
+    ASSEMBLY_TARGETS,
+    SOURCE_LANGUAGES,
+    TARGETS_BY_SOURCE,
+    TARGET_NAMES,
+)
 
 
 def ui_html(language: str) -> str:
@@ -20,9 +26,9 @@ def ui_html(language: str) -> str:
     format_label = "Format Python" if language == "en" else "Định dạng Python"
     source_language_label = "Input language" if language == "en" else "Ngôn ngữ nguồn"
     source_language_note = (
-        "Local deterministic transpiler (no AI): supports functions, recursion, async/await, lambdas, classes/structs, if/elif/else, for/while loops, lists/maps, destructuring, regex, try/catch, and math/string helpers."
+        "Local deterministic transpiler (no AI): Many-to-N IR converts 10 languages into each other and into N Assembly ISAs (x86-64 NASM, ARM64/AArch64, RISC-V 64, x86 32-bit)."
         if language == "en"
-        else "Bộ dịch cục bộ không dùng AI: hỗ trợ hàm, đệ quy, async/await, lambda, class/struct, if/elif/else, vòng lặp for/while, mảng/map, destructuring, regex, try/catch và các hàm toán học/chuỗi."
+        else "Bộ dịch cục bộ không dùng AI (quan hệ Nhiều-N qua IR chung): chuyển 10 ngôn ngữ qua lại và dịch sang N kiến trúc Assembly (x86-64 NASM, ARM64/AArch64, RISC-V 64, x86 32-bit)."
     )
     source_label = "Source code" if language == "en" else "Mã nguồn"
     target_label = "Output language" if language == "en" else "Ngôn ngữ đích"
@@ -61,17 +67,32 @@ def ui_html(language: str) -> str:
         "php",
         "kotlin",
     )
+    assembly_targets = (ASSEMBLY_ALL_TARGET, *tuple(ASSEMBLY_TARGETS))
     secondary_targets = tuple(
-        target for target in TARGET_NAMES if target not in primary_targets
+        target
+        for target in TARGET_NAMES
+        if target not in primary_targets and target not in assembly_targets
     )
     target_options = "\n".join(
         f'<option value="{target}">{TARGET_NAMES[target]}</option>'
         for target in primary_targets
     )
+    assembly_target_options = "\n".join(
+        f'<option value="{target}">{TARGET_NAMES[target]}</option>'
+        for target in assembly_targets
+    )
     secondary_target_options = "\n".join(
         f'<option value="{target}">{TARGET_NAMES[target]}</option>'
         for target in secondary_targets
     )
+    asm_group_label = (
+        "Assembly (Many-to-N ISAs)"
+        if language == "en"
+        else "Assembly (Nhiều-N kiến trúc)"
+    )
+    copy_label = "Copy code" if language == "en" else "Sao chép mã"
+    copied_label = "Copied!" if language == "en" else "Đã sao chép!"
+    view_all_label = "All N targets" if language == "en" else "Tất cả N kiến trúc"
     language_modes = {
         "python": "python",
         "js": "javascript",
@@ -162,6 +183,9 @@ def ui_html(language: str) -> str:
             if language == "en"
             else "Mã trong editor đã thay đổi khi đang định dạng. Hãy chạy lại."
         ),
+        "copyCode": copy_label,
+        "copied": copied_label,
+        "viewAll": view_all_label,
     }
     return f"""<!doctype html>
 <html lang="{language}">
@@ -191,6 +215,10 @@ def ui_html(language: str) -> str:
     button {{ padding: 10px 16px; border: 0; border-radius: 8px; cursor: pointer; font-weight: 600; }}
     button:disabled {{ cursor: wait; opacity: .65; }}
     #result {{ min-height: 80px; padding: 12px; border-radius: 8px; background: #8882; white-space: pre-wrap; overflow-wrap: anywhere; }}
+    .result-head {{ display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }}
+    .multi-tabs {{ display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }}
+    .multi-tab {{ padding: 6px 12px; border: 1px solid #8886; border-radius: 6px; background: transparent; color: inherit; font-size: 13px; }}
+    .multi-tab.active {{ background: #2563eb; color: #fff; border-color: #2563eb; }}
     #message {{ min-height: 1.5em; }}
     #session-status, #history-panel {{ padding: 12px; border: 1px solid #8886; border-radius: 8px; }}
     nav {{ margin: 16px 0; }}
@@ -222,6 +250,9 @@ print(name)</textarea>
         <optgroup label="Common languages">
           {target_options}
         </optgroup>
+        <optgroup label="{asm_group_label}">
+          {assembly_target_options}
+        </optgroup>
         <optgroup label="Additional Python targets">
           {secondary_target_options}
         </optgroup>
@@ -230,7 +261,11 @@ print(name)</textarea>
       <button id="submit" type="submit">{convert_label}</button>
     </form>
     <p id="message" role="status" aria-live="polite"></p>
-    <h2>{result_label}</h2>
+    <div class="result-head">
+      <h2>{result_label}</h2>
+      <button id="copy-result" type="button" hidden>{copy_label}</button>
+    </div>
+    <div id="multi-tabs" class="multi-tabs" hidden></div>
     <pre id="result"><code></code></pre>
     <section id="history-panel" aria-labelledby="history-title">
       <h2 id="history-title">{history_title}</h2>
@@ -257,6 +292,8 @@ print(name)</textarea>
     const formatButton = document.getElementById('format-code');
     const message = document.getElementById('message');
     const result = document.querySelector('#result code');
+    const multiTabs = document.getElementById('multi-tabs');
+    const copyResultBtn = document.getElementById('copy-result');
     const sourceField = document.getElementById('source');
     const sourceLanguageField = document.getElementById('source-language');
     const targetField = document.getElementById('target');
@@ -303,6 +340,57 @@ print(name)</textarea>
     let historyReady = false;
     let sourceEdited = false;
     let settingExample = false;
+    let currentMultiTargets = null;
+
+    function renderConversionOutput(codeText, targetsMap = null) {{
+      currentMultiTargets = targetsMap && typeof targetsMap === 'object' ? targetsMap : null;
+      multiTabs.replaceChildren();
+      if (currentMultiTargets && Object.keys(currentMultiTargets).length > 1) {{
+        const keys = Object.keys(currentMultiTargets);
+        let activeKey = keys[0];
+        const selectTab = (key) => {{
+          activeKey = key;
+          Array.from(multiTabs.children).forEach((btn) => {{
+            btn.classList.toggle('active', btn.dataset.key === key);
+          }});
+          result.textContent = key === '__all__'
+            ? codeText
+            : (currentMultiTargets[key] && currentMultiTargets[key].code) || '';
+        }};
+        keys.forEach((key) => {{
+          const tab = document.createElement('button');
+          tab.type = 'button';
+          tab.className = 'multi-tab';
+          tab.dataset.key = key;
+          tab.textContent = (currentMultiTargets[key] && currentMultiTargets[key].name) || targetNames[key] || key;
+          tab.addEventListener('click', () => selectTab(key));
+          multiTabs.appendChild(tab);
+        }});
+        const allTab = document.createElement('button');
+        allTab.type = 'button';
+        allTab.className = 'multi-tab';
+        allTab.dataset.key = '__all__';
+        allTab.textContent = uiText.viewAll;
+        allTab.addEventListener('click', () => selectTab('__all__'));
+        multiTabs.appendChild(allTab);
+        multiTabs.hidden = false;
+        selectTab(activeKey);
+      }} else {{
+        multiTabs.hidden = true;
+        result.textContent = codeText || '';
+      }}
+      copyResultBtn.hidden = !codeText;
+    }}
+
+    copyResultBtn.addEventListener('click', async () => {{
+      const text = result.textContent || '';
+      if (!text) return;
+      try {{
+        await navigator.clipboard.writeText(text);
+        copyResultBtn.textContent = uiText.copied;
+        setTimeout(() => {{ copyResultBtn.textContent = uiText.copyCode; }}, 1400);
+      }} catch {{}}
+    }});
 
     if (editor) {{
       editor.on('change', () => {{
@@ -420,7 +508,7 @@ print(name)</textarea>
           sourceLanguageField.value = entrySource;
           updateLanguageOptions();
           targetField.value = entry.target;
-          result.textContent = entry.output;
+          renderConversionOutput(entry.output, entry.targets || null);
           message.textContent = '';
         }});
         const deleteButton = document.createElement('button');
@@ -524,7 +612,7 @@ print(name)</textarea>
       event.preventDefault();
       button.disabled = true;
       message.textContent = '';
-      result.textContent = '';
+      renderConversionOutput('', null);
       try {{
         const response = await fetch(apiUrl('convert'), {{
           method: 'POST',
@@ -542,14 +630,15 @@ print(name)</textarea>
         if (!response.ok || data.status !== 'ok') {{
           throw new Error(data.summary || 'Conversion failed');
         }}
-        result.textContent = data.output.code;
+        renderConversionOutput(data.output.code, data.output.targets || null);
         const entry = {{
           id: `${{Date.now()}}-${{Math.random().toString(36).slice(2)}}`,
           createdAt: Date.now(),
           source: editor ? editor.getValue() : sourceField.value,
           sourceLanguage: sourceLanguageField.value,
           target: targetField.value,
-          output: data.output.code
+          output: data.output.code,
+          targets: data.output.targets || undefined
         }};
         try {{
           persistHistory([entry, ...historyItems]);
